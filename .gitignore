@@ -1,0 +1,18 @@
+# Environment variables and secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Database containing personal memories
+jarvis.db
+
+# IDE
+.vscode/
+
+# System
+.DS_Store
+Thumbs.db
