@@ -1,9 +1,11 @@
+
 from langgraph.graph import StateGraph, START, END
 
 from core.state import JarvisState
 from core.brain import JarvisBrain
 from core.router import RequestRouter
 from memory_system.manager import MemoryManager
+from tools.image_search import show_images, show_more_images
 
 
 brain = JarvisBrain()
@@ -24,10 +26,17 @@ def load_memory(state: JarvisState):
 
 
 def process_request(state: JarvisState):
-
     intent = state["intent"]
+    if intent == "more_images":
+        show_more_images()
+        answer = "Here are the next images."
 
-    if intent == "memory":
+    elif intent == "image_search":
+        query = state["user_input"]
+        show_images(query)
+        answer = "Here are the images I found."
+
+    elif intent == "memory":
         memories = state.get("memories", [])
 
         if memories:
