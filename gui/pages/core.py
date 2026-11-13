@@ -308,3 +308,36 @@ class CorePage(QWidget):
         root.addWidget(sidebar)
         root.addWidget(centre, 1)
         root.addWidget(right_panel)
+
+
+
+    def send_message(self):
+        user_input = self.command_input.text().strip()
+
+        if not user_input:
+            return
+
+        self.response_area.append(f"You: {user_input}")
+        self.command_input.clear()
+
+        self.run_button.setEnabled(False)
+        self.command_input.setEnabled(False)
+
+        self.worker = ChatWorker(user_input)
+
+        self.worker.response_ready.connect(self.show_response)
+        self.worker.error_occurred.connect(self.show_error)
+        self.worker.finished.connect(self.worker_finished)
+
+        self.worker.start()
+
+    def show_response(self, answer):
+        self.response_area.append(f"JARVIS: {answer}")
+
+    def show_error(self, error):
+        self.response_area.append(f"ERROR: {error}")
+
+    def worker_finished(self):
+        self.run_button.setEnabled(True)
+        self.command_input.setEnabled(True)
+        self.command_input.setFocus()
