@@ -9,6 +9,8 @@ venv/
 
 # Database containing personal memories
 jarvis.db
+zenith.db
+generated_projects/
 
 # IDE
 .vscode/

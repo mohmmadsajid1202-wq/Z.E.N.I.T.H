@@ -1,27 +1,32 @@
-
 class RequestRouter:
+    """Fast deterministic router with routine matching and agent tool routing."""
 
-    def classify(self, user_input):
+    def __init__(self, memory=None):
+        self.memory = memory
 
-        text = user_input.lower().strip()
+    def classify(self, user_input: str) -> str:
+        text = (user_input or "").lower().strip()
 
-        # Conversation
-        if text in ["hello", "hi", "hey", "hello jarvis"]:
+        if not text:
             return "conversation"
 
-        # Memory
+        # Pure greetings fast-path
+        if text in {"hello", "hi", "hey", "hello zenith", "hi zenith", "hello z.e.n.i.t.h"}:
+            return "conversation"
+
+        # Explicit memory inspection
         if any(phrase in text for phrase in [
             "what do you remember",
             "show my memories",
-            "my saved memories"
+            "my saved memories",
+            "list memories",
         ]):
             return "memory"
-        # More images
 
-        if text in ["more images", "show more images", "next images"]:
+        # Image pagination & search
+        if text in {"more images", "show more images", "next images"}:
             return "more_images"
-        
-        # Image search requests
+
         if any(phrase in text for phrase in [
             "show me an image",
             "show me image",
@@ -34,37 +39,68 @@ class RequestRouter:
             "search images",
             "search image",
             "display image",
-            "display photo"
+            "display photo",
             "show image",
-            "show photo"
+            "show photo",
         ]):
             return "image_search"
 
-        # File operations
-        if any(word in text for word in [
+        # Routine trigger match from SQLite
+        if self.memory is not None:
+            routine = self.memory.match_routine(text)
+            if routine:
+                return "routine"
+
+        # Requests suited for autonomous tool calling
+        if any(phrase in text for phrase in [
             "find my file",
             "search my file",
             "find my folder",
-            "search my folder"
-        ]):
-            return "file_search"
-
-        # Application operations
-        if any(word in text for word in [
+            "search my folder",
+            "find my project",
+            "search files",
+            "index folder",
             "open chrome",
+            "open edge",
             "open browser",
             "open notepad",
-            "open calculator"
-        ]):
-            return "application"
-
-        # Reminders
-        if any(word in text for word in [
+            "open calculator",
+            "open explorer",
+            "open vscode",
+            "open terminal",
+            "open http",
+            "open https",
+            "launch ",
             "remind me",
             "set a reminder",
-            "create reminder"
+            "create reminder",
+            "my reminders",
+            "create task",
+            "add task",
+            "my tasks",
+            "next step",
+            "complete step",
+            "clipboard",
+            "system status",
+            "ram usage",
+            "disk space",
+            "search web",
+            "search the web",
+            "look up",
+            "latest news",
+            "webpage",
+            "web page",
+            "website",
+            "to do list",
+            "todo list",
+            "html",
+            "build a ",
+            "create a ",
+            "make me ",
+            "generate ",
+            "save memory",
+            "remember that",
         ]):
-            return "reminder"
+            return "agent_tools"
 
-        # Default
         return "conversation"
