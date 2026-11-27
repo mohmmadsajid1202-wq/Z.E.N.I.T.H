@@ -42,6 +42,17 @@ def write_project_file(
     return target
 
 
+def read_project_file(
+    project_name: str,
+    relative_path: str,
+    base_dir: Path | None = None,
+) -> str:
+    target = resolve_safe_project_path(project_name, relative_path, base_dir=base_dir)
+    if not target.exists() or not target.is_file():
+        raise FileNotFoundError(f"File not found: {project_name}/{relative_path}")
+    return target.read_text(encoding="utf-8", errors="ignore")
+
+
 def list_project_files(project_name: str, base_dir: Path | None = None) -> List[str]:
     root = (base_dir or GENERATED_PROJECTS_DIR).resolve()
     project_root = (root / _slugify(project_name)).resolve()

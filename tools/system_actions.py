@@ -74,6 +74,65 @@ def write_clipboard(text: str) -> str:
         return f"Could not write clipboard: {exc}"
 
 
+def get_active_window_info() -> Dict[str, object]:
+    """Safely inspect the foreground window and top background windows via PyGetWindow."""
+    info: Dict[str, object] = {"active_window": "", "recent_windows": []}
+    try:
+        import pygetwindow as gw
+
+        active = gw.getActiveWindow()
+        if active and active.title:
+            info["active_window"] = active.title.strip()
+
+        seen = set()
+        recent = []
+        for title in gw.getAllTitles():
+            clean = (title or "").strip()
+            if not clean or clean in seen:
+                continue
+            if clean.startswith("Z.E.N.I.T.H"):
+                continue
+            seen.add(clean)
+            recent.append(clean)
+            if len(recent) >= 4:
+                break
+        info["recent_windows"] = recent
+    except Exception:
+        pass
+    return info
+
+
+def get_desktop_context(max_clipboard_chars: int = 3500) -> Dict[str, object]:
+    """Gather active/recent window titles and current clipboard text safely."""
+    win_info = get_active_window_info()
+    clip_text = ""
+    try:
+        raw = pyperclip.paste() or ""
+        clip_text = raw.strip()[:max_clipboard_chars]
+    except Exception:
+        clip_text = ""
+
+    content_kind = "empty"
+    if clip_text:
+        lowered = clip_text.lower()
+        if "traceback (most recent call last)" in lowered or "error:" in lowered or "exception" in lowered:
+            content_kind = "error_or_traceback"
+        elif any(tok in clip_text for tok in ("def ", "class ", "import ", "function ", "{", "};", "</")):
+            content_kind = "code"
+        elif clip_text.startswith(("http://", "https://")):
+            content_kind = "url"
+        else:
+            content_kind = "text"
+
+    return {
+        "active_window": win_info.get("active_window", ""),
+        "recent_windows": win_info.get("recent_windows", []),
+        "clipboard_text": clip_text,
+        "clipboard_kind": content_kind,
+        "clipboard_chars": len(clip_text),
+    }
+
+
 class _MemoryStatusEx(ctypes.Structure):
     _fields_ = [
         ("dwLength", ctypes.c_ulong),

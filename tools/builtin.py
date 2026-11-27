@@ -7,6 +7,7 @@ from tools.file_indexer import index_directory, search_local_files
 from tools.image_search import fetch_images
 from tools.registry import ToolRegistry, ToolResult, ToolSpec
 from tools.system_actions import (
+    get_desktop_context,
     get_system_status,
     launch_application,
     open_web_url,
@@ -14,10 +15,12 @@ from tools.system_actions import (
     write_clipboard,
 )
 from tools.task_tools import parse_reminder_time, run_routine
+from tools.video_search import fetch_videos, open_video
 from tools.web_search import web_search
 from tools.workspace_tools import (
     list_project_files,
     open_generated_file,
+    read_project_file,
     write_project_file,
 )
 
@@ -31,6 +34,11 @@ class MemorySaveArgs(BaseModel):
 class MemorySearchArgs(BaseModel):
     query: str = Field(description="Topic or keywords to search in saved memories")
     limit: int = Field(default=6, ge=1, le=20)
+
+
+class DeleteMemoryArgs(BaseModel):
+    memory_id: Optional[int] = Field(default=None, description="Specific memory ID to delete")
+    query: Optional[str] = Field(default=None, description="Keyword/topic to find and delete matching memory if memory_id is unknown")
 
 
 class CreateTaskArgs(BaseModel):
@@ -81,6 +89,20 @@ class WebSearchArgs(BaseModel):
 class ImageSearchArgs(BaseModel):
     query: str = Field(description="Image search query")
     max_results: int = Field(default=4, ge=1, le=8)
+    size: Optional[str] = Field(default=None, description="Optional size filter: Small, Medium, Large, Wallpaper")
+    layout: Optional[str] = Field(default=None, description="Optional layout filter: Square, Tall, Wide")
+    type_image: Optional[str] = Field(default=None, description="Optional type: photo, clipart, gif, transparent")
+
+
+class VideoSearchArgs(BaseModel):
+    query: str = Field(description="Video search query")
+    max_results: int = Field(default=4, ge=1, le=8)
+    resolution: Optional[str] = Field(default=None, description="Optional resolution: high or standard")
+    duration: Optional[str] = Field(default=None, description="Optional duration: short, medium, or long")
+
+
+class PlayVideoArgs(BaseModel):
+    index: int = Field(default=1, ge=1, le=10, description="1-based video number from the last video search")
 
 
 class RunRoutineArgs(BaseModel):
@@ -91,6 +113,11 @@ class WriteProjectFileArgs(BaseModel):
     project_name: str = Field(description="Short folder/project name, e.g. 'daily_todo_list'")
     relative_path: str = Field(description="Relative file path inside the project, e.g. 'index.html', 'css/style.css', 'app.js'")
     content: str = Field(description="Full source code or text content to write into the file")
+
+
+class ReadProjectFileArgs(BaseModel):
+    project_name: str = Field(description="Folder/project name inside generated_projects")
+    relative_path: str = Field(description="Relative file path inside the project, e.g. 'index.html'")
 
 
 class ListProjectFilesArgs(BaseModel):
@@ -115,6 +142,21 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
             return ToolResult(ok=True, output="No matching memories found.", data=[])
         formatted = "\n".join(f"- #{m['id']} [{m['category']}] {m['information']}" for m in items)
         return ToolResult(ok=True, output=formatted, data=items)
+
+    def _delete_memory(args: DeleteMemoryArgs) -> ToolResult:
+        if args.memory_id is not None:
+            memory.delete(args.memory_id)
+            memory.log_activity("memory_delete", f"Deleted memory #{args.memory_id}")
+            return ToolResult(ok=True, output=f"Deleted memory #{args.memory_id}.")
+        if args.query:
+            matches = memory.search(args.query, limit=1)
+            if not matches:
+                return ToolResult(ok=False, output=f"No memory matched '{args.query}'.")
+            target = matches[0]
+            memory.delete(target["id"])
+            memory.log_activity("memory_delete", f"Deleted memory #{target['id']}: {target['information']}")
+            return ToolResult(ok=True, output=f"Deleted memory #{target['id']}: {target['information']}")
+        return ToolResult(ok=False, output="Provide either memory_id or query to delete a memory.")
 
     def _create_task(args: CreateTaskArgs) -> ToolResult:
         task_id = memory.add_task(args.title, steps=args.steps, priority=args.priority)
@@ -192,6 +234,10 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
         status = get_system_status()
         return ToolResult(ok=True, output=str(status), data=status)
 
+    def _desktop_context(_: EmptyArgs) -> ToolResult:
+        ctx = get_desktop_context()
+        return ToolResult(ok=True, output=str(ctx), data=ctx)
+
     def _read_clip(_: EmptyArgs) -> ToolResult:
         return ToolResult(ok=True, output=read_clipboard())
 
@@ -207,13 +253,53 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
         return ToolResult(ok=True, output="\n".join(lines), data=results)
 
     def _image_search(args: ImageSearchArgs) -> ToolResult:
-        items = fetch_images(args.query, max_results=args.max_results, save_to_disk=True)
+        items = fetch_images(
+            args.query,
+            max_results=args.max_results,
+            save_to_disk=True,
+            size=args.size,
+            layout=args.layout,
+            type_image=args.type_image,
+        )
         memory.log_activity("image_search", f"Image search: {args.query}", {"count": len(items)})
         if not items:
             return ToolResult(ok=True, output="No accessible images found.", data=[])
         artifacts = [{"type": "image", "path": item["path"], "url": item["url"], "title": item["title"]} for item in items if item.get("path")]
         summary = "\n".join(f"- {a['title'] or 'Image'}: {a['path']}" for a in artifacts)
         return ToolResult(ok=True, output=f"Downloaded {len(artifacts)} image(s):\n{summary}", data=artifacts, artifacts=artifacts)
+
+    def _video_search(args: VideoSearchArgs) -> ToolResult:
+        items = fetch_videos(
+            args.query,
+            max_results=args.max_results,
+            save_to_disk=True,
+            resolution=args.resolution,
+            duration=args.duration,
+        )
+        memory.log_activity("video_search", f"Video search: {args.query}", {"count": len(items)})
+        if not items:
+            return ToolResult(ok=True, output="No videos found.", data=[])
+        artifacts = [
+            {
+                "type": "video",
+                "path": item["path"],
+                "url": item["url"],
+                "title": item["title"],
+                "duration": item["duration"],
+            }
+            for item in items
+        ]
+        summary = "\n".join(
+            f"{i['index']}. {i['title']} ({i['duration'] or 'video'}) — {i['url']}"
+            for i in items
+        )
+        return ToolResult(ok=True, output=summary, data=artifacts, artifacts=artifacts)
+
+    def _play_video(args: PlayVideoArgs) -> ToolResult:
+        msg = open_video(args.index)
+        ok = msg.startswith("Playing Video")
+        memory.log_activity("play_video", msg)
+        return ToolResult(ok=ok, output=msg)
 
     def _run_routine(args: RunRoutineArgs) -> ToolResult:
         routine = memory.match_routine(args.name) or memory.match_routine(f"run {args.name}")
@@ -228,9 +314,16 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
         return ToolResult(
             ok=True,
             output=f"Created file: {path}",
-            data={"path": str(path)},
-            artifacts=[{"type": "file", "path": str(path), "name": args.relative_path}],
+            data={"path": str(path), "project": args.project_name},
+            artifacts=[{"type": "file", "path": str(path), "name": args.relative_path, "project": args.project_name}],
         )
+
+    def _read_project_file(args: ReadProjectFileArgs) -> ToolResult:
+        try:
+            content = read_project_file(args.project_name, args.relative_path)
+            return ToolResult(ok=True, output=content[:12000], data={"project": args.project_name})
+        except Exception as exc:
+            return ToolResult(ok=False, output=str(exc))
 
     def _list_project_files(args: ListProjectFilesArgs) -> ToolResult:
         files = list_project_files(args.project_name)
@@ -247,6 +340,7 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
     specs = [
         ToolSpec("save_memory", "Save an important long-term fact about the user.", MemorySaveArgs, _save_memory, "memory"),
         ToolSpec("search_memory", "Search saved long-term memories relevant to a topic.", MemorySearchArgs, _search_memory, "memory"),
+        ToolSpec("delete_memory", "Delete an outdated, duplicate, or unwanted saved memory by ID or query.", DeleteMemoryArgs, _delete_memory, "memory"),
         ToolSpec("create_task", "Create a new tracked multi-step task.", CreateTaskArgs, _create_task, "tasks"),
         ToolSpec("list_tasks", "List tracked tasks and their progress.", EmptyArgs, _list_tasks, "tasks"),
         ToolSpec("advance_task", "Mark the current step of a task complete and move to the next step.", AdvanceTaskArgs, _advance_task, "tasks"),
@@ -257,12 +351,16 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
         ToolSpec("launch_application", "Launch a safe allowlisted Windows application (notepad, calculator, chrome, edge, explorer, vscode, terminal).", LaunchAppArgs, _launch_app, "system"),
         ToolSpec("open_url", "Open an http/https URL in the default browser.", OpenUrlArgs, _open_url, "system"),
         ToolSpec("get_system_status", "Inspect CPU cores, RAM usage, and disk space on this computer.", EmptyArgs, _system_status, "system"),
+        ToolSpec("get_desktop_context", "Inspect the active/background window titles and current clipboard content.", EmptyArgs, _desktop_context, "system"),
         ToolSpec("read_clipboard", "Read current text from the system clipboard.", EmptyArgs, _read_clip, "system"),
         ToolSpec("write_clipboard", "Copy text to the system clipboard.", WriteClipboardArgs, _write_clip, "system"),
         ToolSpec("web_search", "Search the web using DuckDuckGo for current information.", WebSearchArgs, _web_search, "web"),
-        ToolSpec("image_search", "Search and download image thumbnails for a query.", ImageSearchArgs, _image_search, "web"),
+        ToolSpec("image_search", "Search and download image/GIF thumbnails with optional size, layout, and type filters.", ImageSearchArgs, _image_search, "web"),
+        ToolSpec("video_search", "Search videos and return thumbnails, durations, and playable URLs.", VideoSearchArgs, _video_search, "web"),
+        ToolSpec("play_video", "Open/play a numbered video from the last video search in the browser.", PlayVideoArgs, _play_video, "web"),
         ToolSpec("run_routine", "Activate a saved automation routine such as Study Mode or Morning Briefing.", RunRoutineArgs, _run_routine, "routines"),
         ToolSpec("write_project_file", "Create or update a real code/webpage/text file inside generated_projects/<project_name>/.", WriteProjectFileArgs, _write_project_file, "workspace"),
+        ToolSpec("read_project_file", "Read an existing file inside generated_projects/<project_name>/ before editing it.", ReadProjectFileArgs, _read_project_file, "workspace"),
         ToolSpec("list_project_files", "List files created inside a generated project folder.", ListProjectFilesArgs, _list_project_files, "workspace"),
         ToolSpec("open_generated_file", "Open a generated HTML webpage or file in the user's browser or default app.", OpenGeneratedFileArgs, _open_generated_file, "workspace"),
     ]

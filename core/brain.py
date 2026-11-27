@@ -17,11 +17,19 @@ class ZenithBrain:
         self.client = client or Groq(api_key=GROQ_API_KEY)
         self.model = model or AI_MODEL
 
+    @staticmethod
+    def _model_speed_kwargs(model_name: str) -> Dict[str, Any]:
+        if "gpt-oss" in (model_name or "").lower():
+            return {"reasoning_effort": "low"}
+        return {}
+
     def _build_system_prompt(
         self,
         memories: Optional[List[Dict[str, Any]]] = None,
         active_task: Optional[Dict[str, Any]] = None,
         pending_reminders: Optional[List[Dict[str, Any]]] = None,
+        last_context: Optional[Dict[str, Any]] = None,
+        desktop_context: Optional[Dict[str, Any]] = None,
         tools_enabled: bool = False,
     ) -> str:
         memory_context = "\n".join(
@@ -44,13 +52,40 @@ class ZenithBrain:
                 for r in pending_reminders[:5]
             )
 
+        ctx_lines = []
+        if last_context:
+            if last_context.get("intent"):
+                ctx_lines.append(f"- Last intent: {last_context['intent']}")
+            if last_context.get("subject"):
+                ctx_lines.append(f"- Last subject/query: {last_context['subject']}")
+            if last_context.get("project"):
+                ctx_lines.append(f"- Last generated project: {last_context['project']}")
+            if last_context.get("file_path"):
+                ctx_lines.append(f"- Last file path: {last_context['file_path']}")
+            if last_context.get("tools"):
+                ctx_lines.append(f"- Last tools: {', '.join(last_context['tools'])}")
+        session_block = "\n".join(ctx_lines) if ctx_lines else "None"
+
+        desktop_lines = []
+        if desktop_context:
+            if desktop_context.get("active_window"):
+                desktop_lines.append(f"- Active window: {desktop_context['active_window']}")
+            if desktop_context.get("recent_windows"):
+                desktop_lines.append(f"- Background windows: {', '.join(desktop_context['recent_windows'])}")
+            clip_text = desktop_context.get("clipboard_text", "")
+            clip_kind = desktop_context.get("clipboard_kind", "empty")
+            if clip_text:
+                desktop_lines.append(f"- Clipboard ({clip_kind}):\n```\n{clip_text}\n```")
+            else:
+                desktop_lines.append("- Clipboard: (empty)")
+        desktop_block = "\n".join(desktop_lines) if desktop_lines else "Not requested"
+
         tool_guidance = (
             "- You have tools for tasks, reminders, routines, local file search, "
             "memory, safe app launching, clipboard, system stats, web search, images, "
-            "and workspace file creation (`write_project_file`, `open_generated_file`). "
-            "When asked to build a webpage, app, or files, actually create complete, polished files "
-            "with `write_project_file` (e.g. a clean self-contained `index.html` or `index.html`+`style.css`+`app.js`) "
-            "and open the entry file with `open_generated_file`."
+            "and workspace file creation (`write_project_file`, `read_project_file`, `open_generated_file`). "
+            "When asked to build or modify a webpage/app, read existing project files if updating, write complete polished files "
+            "with `write_project_file`, and open the entry file with `open_generated_file`."
             if tools_enabled
             else ""
         )
@@ -62,11 +97,20 @@ class ZenithBrain:
 Current local time: {now_str}
 
 Your responsibilities:
-- Understand the user's instructions accurately and act decisively.
+- Understand short follow-ups, refinements, and pronouns ("it", "that", "with ...", "add ...") automatically from Recent Session Context so the user never has to repeat themselves.
 - Maintain conversation context and use relevant saved memories naturally.
 - Never invent personal information or claim tool outcomes you didn't execute.
+- Pay strict attention to negations and exclusions ("not", "don't", "without", "instead of").
+- Anti-loop rule: If the user corrects you (e.g., "I asked X, not Y" or "that's not what I meant"), acknowledge the correction directly, abandon the previous pattern, and answer what they actually asked without repeating the prior output.
 - Be concise, structured, and helpful.
+- Memory capabilities (if asked what you *can* remember or how your memory works): you can remember durable facts across categories (`personal`, `preference`, `goal`, `project`, `knowledge`, `general`), save explicit facts (`"remember that ..."`), suggest useful facts automatically for confirmation, update or delete outdated facts, and respect privacy commands (`"don't save this"`). Do NOT dump the stored memories table unless the user asks what you *already* remember about them.
 {tool_guidance}
+
+Recent session context:
+{session_block}
+
+Active desktop & clipboard context:
+{desktop_block}
 
 Active task:
 {task_block}
@@ -85,12 +129,16 @@ Relevant saved memories:
         model: Optional[str] = None,
         active_task: Optional[Dict[str, Any]] = None,
         pending_reminders: Optional[List[Dict[str, Any]]] = None,
+        last_context: Optional[Dict[str, Any]] = None,
+        desktop_context: Optional[Dict[str, Any]] = None,
     ):
         active_model = model or self.model
         system_prompt = self._build_system_prompt(
             memories=memories,
             active_task=active_task,
             pending_reminders=pending_reminders,
+            last_context=last_context,
+            desktop_context=desktop_context,
             tools_enabled=False,
         )
         try:
@@ -101,6 +149,7 @@ Relevant saved memories:
                     *messages,
                 ],
                 temperature=0.7,
+                **self._model_speed_kwargs(active_model),
             )
         except Exception as exc:
             if active_model != AI_MODEL and _is_model_not_found(exc):
@@ -111,6 +160,7 @@ Relevant saved memories:
                         *messages,
                     ],
                     temperature=0.7,
+                    **self._model_speed_kwargs(AI_MODEL),
                 )
             else:
                 raise
@@ -123,6 +173,8 @@ Relevant saved memories:
         model: Optional[str] = None,
         active_task: Optional[Dict[str, Any]] = None,
         pending_reminders: Optional[List[Dict[str, Any]]] = None,
+        last_context: Optional[Dict[str, Any]] = None,
+        desktop_context: Optional[Dict[str, Any]] = None,
         on_token: Optional[Callable[[str], None]] = None,
     ) -> str:
         """Stream response tokens for low-latency terminal/UI output."""
@@ -131,6 +183,8 @@ Relevant saved memories:
             memories=memories,
             active_task=active_task,
             pending_reminders=pending_reminders,
+            last_context=last_context,
+            desktop_context=desktop_context,
             tools_enabled=False,
         )
 
@@ -143,6 +197,7 @@ Relevant saved memories:
                 ],
                 temperature=0.7,
                 stream=True,
+                **self._model_speed_kwargs(target_model),
             )
             chunks: List[str] = []
             for chunk in stream:
@@ -170,6 +225,8 @@ Relevant saved memories:
         memories: Optional[List[Dict[str, Any]]] = None,
         active_task: Optional[Dict[str, Any]] = None,
         pending_reminders: Optional[List[Dict[str, Any]]] = None,
+        last_context: Optional[Dict[str, Any]] = None,
+        desktop_context: Optional[Dict[str, Any]] = None,
         registry=None,
         model: Optional[str] = None,
         max_iterations: int = MAX_TOOL_ITERATIONS,
@@ -181,6 +238,8 @@ Relevant saved memories:
             memories=memories,
             active_task=active_task,
             pending_reminders=pending_reminders,
+            last_context=last_context,
+            desktop_context=desktop_context,
             tools_enabled=bool(openai_tools),
         )
 
@@ -203,6 +262,7 @@ Relevant saved memories:
                     tools=openai_tools,
                     tool_choice="auto",
                     temperature=0.4,
+                    **self._model_speed_kwargs(active_model),
                 )
             except Exception as exc:
                 if active_model != AI_MODEL and _is_model_not_found(exc):
@@ -213,6 +273,7 @@ Relevant saved memories:
                         tools=openai_tools,
                         tool_choice="auto",
                         temperature=0.4,
+                        **self._model_speed_kwargs(active_model),
                     )
                 elif not tool_calls_log:
                     fallback_text = self.generate_response(
@@ -272,6 +333,3 @@ Relevant saved memories:
             temperature=0.4,
         )
         return (final_resp.choices[0].message.content or "").strip(), tool_calls_log, artifacts
-
-
-JarvisBrain = ZenithBrain

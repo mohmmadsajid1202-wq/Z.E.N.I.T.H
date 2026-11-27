@@ -4,10 +4,11 @@ from typing import Dict, List
 
 from groq import Groq
 from markdown_it import MarkdownIt
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QIcon,
     QLinearGradient,
     QPainter,
     QPen,
@@ -29,20 +30,12 @@ from PySide6.QtWidgets import (
 
 from config import AI_MODEL, GROQ_API_KEY
 from core.graph import zenith_graph
+from core.router import is_private_request
 from core.voice import VoiceEngine
 from memory_extractor import extract_memories, should_extract_memories
 from memory_system.manager import MemoryManager
 from tools.system_actions import get_system_status
 from tools.workspace_tools import open_generated_file
-
-PRIVATE_PHRASES = (
-    "don't save this",
-    "dont save this",
-    "do not save this",
-    "don't remember this",
-    "dont remember this",
-    "do not remember this",
-)
 
 _MD = MarkdownIt("commonmark", {"html": False, "breaks": True})
 
@@ -62,8 +55,7 @@ class ChatWorker(QThread):
             memory = MemoryManager(db_path=self.db_path)
             memory.initialize()
 
-            lowered = self.user_input.lower().strip()
-            is_private = any(phrase in lowered for phrase in PRIVATE_PHRASES)
+            is_private = is_private_request(self.user_input)
 
             conversation = memory.get_chat_history(limit=12)
             conversation.append({"role": "user", "content": self.user_input})
@@ -82,7 +74,12 @@ class ChatWorker(QThread):
             answer = result.get("response", "")
             if not is_private:
                 memory.save_chat("user", self.user_input)
-                memory.save_chat("assistant", answer)
+                stored_answer = (
+                    "[Displayed saved memories]"
+                    if result.get("intent") == "memory"
+                    else answer
+                )
+                memory.save_chat("assistant", stored_answer)
 
             self.response_ready.emit({
                 "response": answer,
@@ -91,6 +88,7 @@ class ChatWorker(QThread):
                 "intent": result.get("intent", "conversation"),
                 "latency_ms": result.get("latency_ms", 0),
                 "model": result.get("model", active_model),
+                "desktop_used": bool(result.get("desktop_context")),
             })
 
             auto_extract = memory.get_setting("auto_extract_memory", "1") == "1"
@@ -556,6 +554,7 @@ class CorePage(QWidget):
 
         for label, cmd in [
             ("⚡ Study Mode", "Start study mode"),
+            ("✦ Explain Copied", "Explain what I copied"),
             ("▤ Find Project Files", "Find my project files"),
             ("◷ Remind 10m", "Remind me in 10 min to take a break"),
             ("⚙ System Status", "Check system status"),
@@ -730,6 +729,8 @@ class CorePage(QWidget):
     def show_response(self, payload: dict):
         answer = payload.get("response", "")
         tools = [t.get("tool") for t in payload.get("tool_calls_log", []) if t.get("tool")]
+        if payload.get("desktop_used") and "desktop_context" not in tools:
+            tools = ["desktop_context", *tools]
         self._last_latency_ms = payload.get("latency_ms", 0)
         self._last_tools = tools
 
@@ -750,7 +751,9 @@ class CorePage(QWidget):
                 item.widget().deleteLater()
 
         image_items = [a for a in artifacts if a.get("type") == "image" and a.get("path")]
-        if image_items:
+        video_items = [a for a in artifacts if a.get("type") == "video" and a.get("url")]
+
+        if image_items or video_items:
             for art in image_items:
                 pix = QPixmap(art["path"])
                 if not pix.isNull():
@@ -765,6 +768,25 @@ class CorePage(QWidget):
                     )
                     lbl.setToolTip(art.get("title") or art["path"])
                     self.artifacts_layout.addWidget(lbl)
+
+            for art in video_items:
+                from tools.system_actions import open_web_url
+                btn = QPushButton()
+                btn.setObjectName("secondaryButton")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                dur = f" ({art['duration']})" if art.get("duration") else ""
+                btn.setToolTip(f"▶ Play: {art.get('title', 'Video')}{dur}\n{art['url']}")
+                if art.get("path"):
+                    pix = QPixmap(art["path"])
+                    if not pix.isNull():
+                        btn.setIcon(QIcon(pix))
+                        btn.setIconSize(QSize(148, 96))
+                        btn.setFixedSize(164, 108)
+                else:
+                    btn.setText(f"▶ {art.get('title', 'Video')[:18]}{dur}")
+                btn.clicked.connect(lambda _c=False, u=art["url"]: open_web_url(u))
+                self.artifacts_layout.addWidget(btn)
+
             self.artifacts_layout.addStretch()
             self.artifacts_scroll.setVisible(True)
         else:

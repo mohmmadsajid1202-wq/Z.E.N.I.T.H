@@ -2,14 +2,12 @@ from contextlib import contextmanager
 import json
 import math
 import re
-import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "zenith.db"
-LEGACY_DB_PATH = BASE_DIR / "jarvis.db"
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 
@@ -19,15 +17,9 @@ def set_db_path(path):
     DB_PATH = Path(path)
 
 
-def _ensure_migrated_db(target: Path):
-    if target == DB_PATH and not target.exists() and LEGACY_DB_PATH.exists():
-        shutil.copy2(LEGACY_DB_PATH, target)
-
-
 @contextmanager
 def connect(db_path=None):
     target = Path(db_path) if db_path is not None else DB_PATH
-    _ensure_migrated_db(target)
     db = sqlite3.connect(target, timeout=15.0)
     db.row_factory = sqlite3.Row
     try:

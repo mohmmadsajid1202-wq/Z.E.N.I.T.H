@@ -8,9 +8,9 @@ venv/
 .venv/
 
 # Database containing personal memories
-jarvis.db
 zenith.db
 generated_projects/
+downloaded_images/
 
 # IDE
 .vscode/
@@ -18,3 +18,6 @@ generated_projects/
 # System
 .DS_Store
 Thumbs.db
+
+# Screen recordings (large binaries)
+*.mp4

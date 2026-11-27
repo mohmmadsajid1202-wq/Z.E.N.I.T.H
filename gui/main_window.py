@@ -143,9 +143,6 @@ class ZenithWindow(QMainWindow):
         self.refresh_all_pages()
 
 
-JarvisWindow = ZenithWindow
-
-
 def main():
     app = QApplication(sys.argv)
     app.setStyleSheet(ZENITH_STYLE)

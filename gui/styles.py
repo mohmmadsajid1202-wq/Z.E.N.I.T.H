@@ -276,6 +276,3 @@ QLabel {
     background-color: transparent;
 }
 """
-
-
-JARVIS_STYLE = ZENITH_STYLE

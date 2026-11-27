@@ -2,6 +2,7 @@ from groq import Groq
 
 from config import AI_MODEL, APP_NAME, GROQ_API_KEY
 from core.graph import zenith_graph
+from core.router import is_private_request
 from memory_extractor import extract_memories, should_extract_memories
 from memory_system.manager import MemoryManager
 
@@ -14,23 +15,6 @@ memory.initialize()
 
 client = Groq(api_key=GROQ_API_KEY)
 pending_memories = []
-
-
-# ==========================================
-# PRIVACY DETECTION
-# ==========================================
-
-def is_private_request(text: str) -> bool:
-    private_phrases = (
-        "don't save this",
-        "dont save this",
-        "do not save this",
-        "don't remember this",
-        "dont remember this",
-        "do not remember this",
-    )
-    lowered = text.lower()
-    return any(phrase in lowered for phrase in private_phrases)
 
 
 # ==========================================
@@ -128,6 +112,11 @@ def main() -> None:
                 print(f"\n{APP_NAME}: Goodbye!")
                 break
 
+            if command in {"clear", "clear chat", "new chat"}:
+                memory.clear_chat()
+                print(f"\n{APP_NAME}: Conversation history cleared.")
+                continue
+
             if private_turn:
                 print(f"\n{APP_NAME}: I'll process this without saving it.")
 
@@ -155,10 +144,11 @@ def main() -> None:
             conversation.append({"role": "user", "content": user_input})
 
             stream_started = {"value": False}
+            print(f"\n{APP_NAME}: ...", end="", flush=True)
 
             def _on_token(token: str) -> None:
                 if not stream_started["value"]:
-                    print(f"\n{APP_NAME}: ", end="", flush=True)
+                    print(f"\r{APP_NAME}: ", end="", flush=True)
                     stream_started["value"] = True
                 print(token, end="", flush=True)
 
@@ -174,17 +164,29 @@ def main() -> None:
             })
 
             answer = result.get("response", "")
+            desktop_ctx = result.get("desktop_context") or {}
             if stream_started["value"]:
                 print()
+                if desktop_ctx:
+                    win = desktop_ctx.get("active_window") or (desktop_ctx.get("recent_windows") or [""])[0]
+                    print(f"[Context: clipboard ({desktop_ctx.get('clipboard_kind', 'empty')})" + (f" | window: {win}]" if win else "]"))
             else:
+                print("\r" + " " * 30 + "\r", end="", flush=True)
                 tools_used = [t.get("tool") for t in result.get("tool_calls_log", []) if t.get("tool")]
+                if desktop_ctx:
+                    tools_used = ["desktop_context", *tools_used]
                 if tools_used:
-                    print(f"\n[Tools used: {', '.join(tools_used)}]")
-                print(f"\n{APP_NAME}: {answer}")
+                    print(f"[Tools used: {', '.join(tools_used)}]")
+                print(f"{APP_NAME}: {answer}")
 
             if not private_turn:
                 memory.save_chat("user", user_input)
-                memory.save_chat("assistant", answer)
+                stored_answer = (
+                    "[Displayed saved memories]"
+                    if result.get("intent") == "memory"
+                    else answer
+                )
+                memory.save_chat("assistant", stored_answer)
 
                 if should_extract_memories(user_input):
                     try:
