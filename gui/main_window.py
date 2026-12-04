@@ -66,7 +66,7 @@ class ZenithWindow(QMainWindow):
         self.pages = [
             ("CORE", "◉  CORE", self.core_page),
             ("TASKS", "✓  TASKS", TasksPage(self.memory)),
-            ("ROUTINES", "⚡ ROUTINES", RoutinesPage(self.memory)),
+            ("ROUTINES","⚡ ROUTINES", RoutinesPage(self.memory)),
             ("MEMORY", "◈  MEMORY", MemoryPage(self.memory)),
             ("FILES", "▤  FILES", FilesPage(self.memory)),
             ("BRAIN", "⚙  BRAIN", BrainPage(self.memory)),

@@ -9,6 +9,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QIcon,
+    QImage,
     QLinearGradient,
     QPainter,
     QPen,
@@ -319,6 +320,65 @@ def _shorten(text: str, max_len: int = 46) -> str:
     return clean if len(clean) <= max_len else clean[: max_len - 1] + "…"
 
 
+class AnimatedGifLabel(QLabel):
+    """Plays animated GIF frames reliably inside Qt layouts via QTimer + QPixmap."""
+
+    def __init__(self, gif_path: str, max_w: int = 160, max_h: int = 108, max_frames: int = 48):
+        super().__init__()
+        self._frames: List[tuple[QPixmap, int]] = []
+        self._idx = 0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._next_frame)
+        self._load_gif(gif_path, max_w, max_h, max_frames)
+
+    def _load_gif(self, gif_path: str, max_w: int, max_h: int, max_frames: int):
+        try:
+            from PIL import Image, ImageSequence
+
+            with Image.open(gif_path) as im:
+                for frame in ImageSequence.Iterator(im):
+                    delay = int(frame.info.get("duration") or 80)
+                    delay = max(35, min(500, delay))
+                    rgba = frame.convert("RGBA")
+                    raw = rgba.tobytes("raw", "RGBA")
+                    qimg = QImage(raw, rgba.width, rgba.height, rgba.width * 4, QImage.Format.Format_RGBA8888).copy()
+                    pix = QPixmap.fromImage(qimg).scaled(
+                        max_w,
+                        max_h,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    self._frames.append((pix, delay))
+                    if len(self._frames) >= max_frames:
+                        break
+        except Exception:
+            self._frames.clear()
+
+        if self._frames:
+            first_pix, first_delay = self._frames[0]
+            self.setFixedSize(first_pix.size())
+            self.setPixmap(first_pix)
+            if len(self._frames) > 1:
+                self._timer.start(first_delay)
+
+    def is_valid(self) -> bool:
+        return bool(self._frames)
+
+    def current_frame_index(self) -> int:
+        return self._idx
+
+    def _next_frame(self):
+        if len(self._frames) <= 1:
+            return
+        self._idx = (self._idx + 1) % len(self._frames)
+        pix, delay = self._frames[self._idx]
+        self.setPixmap(pix)
+        self._timer.setInterval(delay)
+
+    def stop(self):
+        self._timer.stop()
+
+
 def _render_markdown_html(text: str) -> str:
     rendered = _MD.render(text or "")
     # Style code blocks and inline code cleanly for QTextEdit
@@ -346,6 +406,7 @@ class CorePage(QWidget):
         self._last_latency_ms = 0
         self._last_tools: List[str] = []
         self._last_file_path: str | None = None
+        self._active_movies: List[AnimatedGifLabel] = []
 
         self.mic_level_signal.connect(self._on_mic_level)
         self.build_ui()
@@ -745,6 +806,10 @@ class CorePage(QWidget):
         self.data_changed.emit()
 
     def _render_artifacts(self, artifacts: list):
+        for anim in self._active_movies:
+            anim.stop()
+        self._active_movies.clear()
+
         while self.artifacts_layout.count():
             item = self.artifacts_layout.takeAt(0)
             if item.widget():
@@ -755,7 +820,17 @@ class CorePage(QWidget):
 
         if image_items or video_items:
             for art in image_items:
-                pix = QPixmap(art["path"])
+                path = art["path"]
+                is_gif = bool(art.get("is_gif")) or str(path).lower().endswith(".gif")
+                if is_gif:
+                    anim_lbl = AnimatedGifLabel(path)
+                    if anim_lbl.is_valid():
+                        anim_lbl.setToolTip(art.get("title") or path)
+                        self._active_movies.append(anim_lbl)
+                        self.artifacts_layout.addWidget(anim_lbl)
+                        continue
+
+                pix = QPixmap(path)
                 if not pix.isNull():
                     lbl = QLabel()
                     lbl.setPixmap(
@@ -766,7 +841,7 @@ class CorePage(QWidget):
                             Qt.TransformationMode.SmoothTransformation,
                         )
                     )
-                    lbl.setToolTip(art.get("title") or art["path"])
+                    lbl.setToolTip(art.get("title") or path)
                     self.artifacts_layout.addWidget(lbl)
 
             for art in video_items:

@@ -180,11 +180,15 @@ def _merge_media_refinement(base_subject: str, last_subject: str, modifier: str)
 
 
 def _extract_trailing_media_refinement(raw_text: str, media_kind: str) -> Optional[str]:
-    """Detect refinement + trailing media command, e.g. 'white colour show image' or 'short show video'."""
+    """Detect refinement + trailing media command, e.g. 'white colour show image' or 'show me gif'."""
     cleaner = clean_video_query if media_kind == "video" else clean_query
     stripped = cleaner(raw_text)
     lowered = raw_text.lower().strip()
-    if not stripped or stripped.lower() == lowered:
+    if not stripped:
+        if media_kind == "image" and re.search(r"\b(?:gifs?|wallpapers?)\b", lowered):
+            return "as gif" if "gif" in lowered else "wallpaper"
+        return None
+    if stripped.lower() == lowered:
         return None
     if re.search(
         r"\b(?:image|images|photo|photos|pic|pics|picture|pictures|gif|gifs|video|videos|clip|clips)\s+(?:of|for)\b",

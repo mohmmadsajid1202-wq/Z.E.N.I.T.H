@@ -364,6 +364,10 @@ class ZenithSuiteTests(unittest.TestCase):
             self.assertEqual(r4c["intent"], "image_search")
             self.assertEqual(seen_queries[-1], "kriti sanon black colour")
 
+            r4d = graph.invoke({"messages": [{"role": "user", "content": "show me gif"}], "user_input": "show me gif", "ui_mode": True})
+            self.assertEqual(r4d["intent"], "image_search")
+            self.assertEqual(seen_queries[-1], "kriti sanon as gif")
+
             # Turn 5: unrelated question does not stay stuck in images
             r5 = graph.invoke({"messages": [{"role": "user", "content": "what is quantum computing?"}], "user_input": "what is quantum computing?", "ui_mode": True})
             self.assertEqual(r5["intent"], "conversation")
@@ -519,6 +523,19 @@ class ZenithSuiteTests(unittest.TestCase):
         self.assertEqual(len(window.pages), 6)
         window.core_page._append_chat_html("YOU", "Hello Z.E.N.I.T.H")
         window.core_page._append_chat_html("Z.E.N.I.T.H", "Ready.", tools=["get_system_status"])
+
+        # Verify animated GIF rendering uses AnimatedGifLabel in CorePage
+        from PIL import Image
+        gif_path = Path(self.tmp_dir.name) / "anim.gif"
+        frames = [Image.new("RGB", (60, 60), c) for c in ((255, 0, 0), (0, 255, 0))]
+        frames[0].save(gif_path, format="GIF", save_all=True, append_images=frames[1:], loop=0, duration=100)
+        window.core_page._render_artifacts([{"type": "image", "path": str(gif_path), "title": "Anim", "is_gif": True}])
+        self.assertEqual(len(window.core_page._active_movies), 1)
+        anim = window.core_page._active_movies[0]
+        self.assertEqual(anim.current_frame_index(), 0)
+        anim._next_frame()
+        self.assertEqual(anim.current_frame_index(), 1)
+
         pixmap = window.core_page.grab()
         self.assertFalse(pixmap.isNull())
         for idx in range(6):

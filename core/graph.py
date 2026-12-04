@@ -184,7 +184,13 @@ def build_zenith_graph(
                 }
 
             artifacts = [
-                {"type": "image", "path": item["path"], "url": item["url"], "title": item["title"]}
+                {
+                    "type": "image",
+                    "path": item["path"],
+                    "url": item["url"],
+                    "title": item["title"],
+                    "is_gif": bool(item.get("is_gif", False)),
+                }
                 for item in items if item.get("path")
             ]
             label = prev_ctx.get("subject", "") if intent == "more_images" else cleaned
