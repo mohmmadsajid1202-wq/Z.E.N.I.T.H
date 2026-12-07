@@ -68,6 +68,8 @@ class MemoryPage(QWidget):
         root.addLayout(add_row)
 
         self.memories_list = QListWidget()
+        self.memories_list.setWordWrap(True)
+        self.memories_list.setUniformItemSizes(False)
         root.addWidget(self.memories_list, 1)
 
         actions = QHBoxLayout()
@@ -92,9 +94,14 @@ class MemoryPage(QWidget):
         category = self.category_filter.currentText()
 
         if query:
-            items = self.memory.search(query, limit=30)
-            if category != "all":
-                items = [m for m in items if m["category"] == category]
+            items = self.memory.get_all() if category == "all" else self.memory.get_by_category(category)
+            q_lower = query.lower()
+            q_words = [w for w in q_lower.split() if w]
+            items = [
+                m for m in items
+                if q_lower in f"{m['category']} {m['information']}".lower()
+                or (len(q_words) > 1 and all(w in m["information"].lower() for w in q_words))
+            ]
         else:
             items = self.memory.get_all() if category == "all" else self.memory.get_by_category(category)
 

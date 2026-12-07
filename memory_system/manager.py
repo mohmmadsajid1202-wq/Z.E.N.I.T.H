@@ -91,8 +91,16 @@ class MemoryManager:
     def advance_task(self, task_id):
         return advance_task_step(task_id, db_path=self.db_path)
 
-    def set_task_status(self, task_id, status, steps=None, current_step=None):
-        update_task_status(task_id, status, steps=steps, current_step=current_step, db_path=self.db_path)
+    def set_task_status(self, task_id, status=None, steps=None, current_step=None, title=None, priority=None):
+        update_task_status(
+            task_id,
+            status=status,
+            steps=steps,
+            current_step=current_step,
+            title=title,
+            priority=priority,
+            db_path=self.db_path,
+        )
 
     def delete_task(self, task_id):
         delete_task(task_id, db_path=self.db_path)

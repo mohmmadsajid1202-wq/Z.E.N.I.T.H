@@ -230,6 +230,7 @@ Relevant saved memories:
         registry=None,
         model: Optional[str] = None,
         max_iterations: int = MAX_TOOL_ITERATIONS,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Run a multi-step tool-calling loop, returning (answer, tool_calls_log, artifacts)."""
         active_model = model or self.model
@@ -254,7 +255,9 @@ Relevant saved memories:
             text = self.generate_response(messages=messages, memories=memories, model=active_model)
             return text, tool_calls_log, artifacts
 
-        for _ in range(max_iterations):
+        for step_idx in range(max_iterations):
+            if on_event is not None:
+                on_event({"type": "thinking", "step": step_idx + 1, "model": active_model})
             try:
                 response = self.client.chat.completions.create(
                     model=active_model,
@@ -309,6 +312,8 @@ Relevant saved memories:
             for tc in raw_tool_calls:
                 fn_name = tc.function.name
                 fn_args = tc.function.arguments
+                if on_event is not None:
+                    on_event({"type": "tool_start", "tool": fn_name, "arguments": fn_args})
                 result = registry.execute(fn_name, fn_args)
 
                 tool_calls_log.append({
@@ -319,6 +324,14 @@ Relevant saved memories:
                 })
                 if result.artifacts:
                     artifacts.extend(result.artifacts)
+                if on_event is not None:
+                    on_event({
+                        "type": "tool_done",
+                        "tool": fn_name,
+                        "ok": result.ok,
+                        "output": result.output[:240],
+                        "artifacts": result.artifacts or [],
+                    })
 
                 working_messages.append({
                     "role": "tool",

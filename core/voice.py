@@ -114,6 +114,20 @@ class VoiceEngine:
                 pass
         self._tts_process = None
 
+    def close(self) -> None:
+        with self._lock:
+            self._recording = False
+            stream = self._stream
+            self._stream = None
+            self._frames = []
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+        self.stop_speaking()
+
     def speak_async(self, text: str) -> None:
         clean = " ".join((text or "").split())[:600]
         if not clean:

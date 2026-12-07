@@ -52,6 +52,8 @@ class RoutinesPage(QWidget):
         root.addLayout(form)
 
         self.routines_list = QListWidget()
+        self.routines_list.setWordWrap(True)
+        self.routines_list.setUniformItemSizes(False)
         root.addWidget(self.routines_list, 1)
 
         actions = QHBoxLayout()
@@ -81,6 +83,11 @@ class RoutinesPage(QWidget):
         root.addWidget(self.output_box)
 
     def refresh(self):
+        current_id = (
+            self.routines_list.currentItem().data(Qt.ItemDataRole.UserRole)
+            if self.routines_list.currentItem()
+            else None
+        )
         self.routines_list.clear()
         self._routines_by_id.clear()
         for r in self.memory.get_routines():
@@ -94,6 +101,8 @@ class RoutinesPage(QWidget):
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, r["id"])
             self.routines_list.addItem(item)
+            if current_id is not None and r["id"] == current_id:
+                self.routines_list.setCurrentItem(item)
 
     def create_routine(self):
         name = self.name_input.text().strip()

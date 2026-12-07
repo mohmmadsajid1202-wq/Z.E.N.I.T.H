@@ -12,11 +12,13 @@ _IN_REL_RE = re.compile(
 _TIME_RE = re.compile(r"\b(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b", re.IGNORECASE)
 
 
-def parse_reminder_time(when_str: str, now: Optional[datetime] = None) -> str:
+def parse_reminder_time(when_str: str, now: Optional[datetime] = None, strict: bool = False) -> str:
     """Parse natural reminder expressions into an ISO-8601 local timestamp."""
     ref = now or datetime.now()
     text = (when_str or "").strip()
     if not text:
+        if strict:
+            raise ValueError("Reminder time cannot be empty.")
         return (ref + timedelta(minutes=10)).isoformat(timespec="seconds")
 
     # Direct ISO check
@@ -29,6 +31,8 @@ def parse_reminder_time(when_str: str, now: Optional[datetime] = None) -> str:
     rel_match = _IN_REL_RE.search(text)
     if rel_match:
         amount = int(rel_match.group(1))
+        if amount <= 0:
+            raise ValueError("Reminder offset must be greater than 0.")
         unit = rel_match.group(2).lower()
         if unit.startswith("sec"):
             dt = ref + timedelta(seconds=amount)
@@ -45,18 +49,24 @@ def parse_reminder_time(when_str: str, now: Optional[datetime] = None) -> str:
         hour = int(time_match.group(1))
         minute = int(time_match.group(2))
         ampm = (time_match.group(3) or "").lower()
-        if ampm == "pm" and hour < 12:
-            hour += 12
-        elif ampm == "am" and hour == 12:
-            hour = 0
+        if ampm:
+            if hour < 1 or hour > 12 or minute > 59:
+                raise ValueError(f"Invalid 12-hour reminder time: '{when_str}'")
+            if ampm == "pm" and hour < 12:
+                hour += 12
+            elif ampm == "am" and hour == 12:
+                hour = 0
+        else:
+            if hour > 23 or minute > 59:
+                raise ValueError(f"Invalid 24-hour reminder time: '{when_str}'")
 
-        hour = max(0, min(23, hour))
-        minute = max(0, min(59, minute))
         candidate = ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if "tomorrow" in text.lower() or candidate <= ref:
             candidate += timedelta(days=1)
         return candidate.isoformat(timespec="seconds")
 
+    if strict:
+        raise ValueError(f"Unrecognized reminder time: '{when_str}'")
     return (ref + timedelta(minutes=10)).isoformat(timespec="seconds")
 
 

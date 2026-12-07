@@ -481,9 +481,18 @@ def advance_task_step(task_id, db_path=None):
         return _hydrate_task(updated)
 
 
-def update_task_status(task_id, status, steps=None, current_step=None, db_path=None):
-    fields = ["status = ?", "updated_at = CURRENT_TIMESTAMP"]
-    params = [status]
+def update_task_status(task_id, status=None, steps=None, current_step=None, title=None, priority=None, db_path=None):
+    fields = ["updated_at = CURRENT_TIMESTAMP"]
+    params = []
+    if title is not None and title.strip():
+        fields.append("title = ?")
+        params.append(title.strip())
+    if priority is not None:
+        fields.append("priority = ?")
+        params.append(priority.lower())
+    if status is not None:
+        fields.append("status = ?")
+        params.append(status)
     if steps is not None:
         fields.append("steps_json = ?")
         fields.append("total_steps = ?")

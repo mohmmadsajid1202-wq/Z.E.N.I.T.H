@@ -33,6 +33,12 @@ def should_extract_memories(user_message: str) -> bool:
     ):
         return False
 
+    media_cmds = ("show ", "find ", "get ", "fetch ", "display ", "play ", "watch ")
+    media_nouns = (" image", " photo", " pic", " picture", " gif", " video", " clip", " wallpaper")
+    if lowered.startswith(media_cmds) and any(n in lowered for n in media_nouns):
+        if not any(marker in f" {lowered} " for marker in (" remember ", " my ", " i am ", " i'm ")):
+            return False
+
     return True
 
 

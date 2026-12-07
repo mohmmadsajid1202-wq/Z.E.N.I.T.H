@@ -9,5 +9,5 @@ pydantic
 sounddevice
 numpy
 pyperclip
-beautifulsoup4
+PyGetWindow
 markdown-it-py

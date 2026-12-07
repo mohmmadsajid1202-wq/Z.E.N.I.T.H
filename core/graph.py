@@ -28,6 +28,7 @@ from tools.task_tools import run_routine
 from tools.video_search import (
     clean_video_query,
     fetch_videos,
+    get_video_selection,
     open_video,
     parse_video_selection,
     show_videos,
@@ -231,6 +232,7 @@ def build_zenith_graph(
                     "type": "video",
                     "path": item["path"],
                     "url": item["url"],
+                    "embed_url": item.get("embed_url", ""),
                     "title": item["title"],
                     "duration": item["duration"],
                 }
@@ -254,8 +256,24 @@ def build_zenith_graph(
     def play_video_handler(state: ZenithState):
         prev_ctx = state.get("last_context") or {}
         idx = parse_video_selection(state.get("user_input", "")) or 1
-        msg = open_video(idx)
         new_ctx = {**prev_ctx, "intent": "play_video", "tools": ["play_video"]}
+        if state.get("ui_mode", False):
+            item, err = get_video_selection(idx)
+            if not item:
+                return {"response": err, "artifacts": [], "last_context": new_ctx}
+            return {
+                "response": f"Playing Video #{idx} in chat: {item['title']}",
+                "artifacts": [{
+                    "type": "video_play",
+                    "index": idx,
+                    "url": item["url"],
+                    "embed_url": item.get("embed_url", ""),
+                    "title": item.get("title", "Video"),
+                    "duration": item.get("duration", ""),
+                }],
+                "last_context": new_ctx,
+            }
+        msg = open_video(idx)
         return {"response": msg, "last_context": new_ctx}
 
     def memory_handler(state: ZenithState):
@@ -319,6 +337,7 @@ def build_zenith_graph(
                 desktop_context=desktop_ctx,
                 registry=tool_registry,
                 model=state.get("model"),
+                on_event=state.get("event_callback"),
             )
             streamed = False
 

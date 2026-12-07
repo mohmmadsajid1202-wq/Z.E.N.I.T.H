@@ -205,16 +205,31 @@ def _extract_trailing_media_refinement(raw_text: str, media_kind: str) -> Option
     return None
 
 
+_NON_FOLLOWUP_VERBS = {
+    "open", "launch", "close", "exit", "quit", "stop", "cancel", "help",
+    "trigger", "create", "delete", "remove", "run", "check", "fix", "debug",
+    "test", "build", "make", "write", "remind", "search", "find",
+}
+
+
 def _looks_like_followup(text: str) -> bool:
     lowered = " ".join((text or "").lower().strip().split())
-    if not lowered or is_casual_ack(lowered) or is_meta_question(lowered):
+    if not lowered or is_casual_ack(lowered) or is_meta_question(lowered) or "_" in lowered:
+        return False
+    tokens = re.findall(r"[a-z0-9']+", lowered)
+    if not tokens:
+        return False
+    if any(t in _NEGATION_WORDS for t in tokens) and not lowered.startswith("without "):
         return False
     if any(lowered.startswith(starter) for starter in _REFINEMENT_STARTERS):
         return True
     if re.search(r"\b(it|that|this|them|those)\b", lowered) and len(lowered.split()) <= 7:
         return True
-    if len(lowered.split()) <= 5 and not lowered.endswith("?") and not any(
-        lowered.startswith(p) for p in _NON_MEDIA_CHAT_STARTERS
+    if (
+        len(tokens) <= 4
+        and not lowered.endswith("?")
+        and not any(lowered.startswith(p) for p in _NON_MEDIA_CHAT_STARTERS)
+        and not any(t in _NON_FOLLOWUP_VERBS for t in tokens)
     ):
         return True
     return False

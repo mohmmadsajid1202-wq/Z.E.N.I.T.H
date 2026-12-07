@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import APP_NAME, APP_VERSION
+from config import APP_NAME
 from gui.pages.brain import BrainPage
 from gui.pages.core import CorePage
 from gui.pages.files import FilesPage
@@ -32,9 +32,9 @@ class ZenithWindow(QMainWindow):
         self.memory = memory or MemoryManager()
         self.memory.initialize()
 
-        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
-        self.resize(1536, 900)
-        self.setMinimumSize(1100, 700)
+        self.setWindowTitle(APP_NAME)
+        self.resize(1360, 840)
+        self.setMinimumSize(960, 620)
 
         root_widget = QWidget()
         root_layout = QHBoxLayout(root_widget)
@@ -55,7 +55,7 @@ class ZenithWindow(QMainWindow):
         brand_box.setSpacing(2)
         brand_title = QLabel("Z.E.N.I.T.H")
         brand_title.setObjectName("brandTitle")
-        brand_sub = QLabel(f"NEURAL OS  v{APP_VERSION}")
+        brand_sub = QLabel("NEURAL OS")
         brand_sub.setObjectName("brandSub")
         brand_box.addWidget(brand_title)
         brand_box.addWidget(brand_sub)
@@ -141,6 +141,13 @@ class ZenithWindow(QMainWindow):
                 f"Reminder due ({rem['remind_at']}):\n\n{rem['title']}",
             )
         self.refresh_all_pages()
+
+    def closeEvent(self, event):
+        self.reminder_timer.stop()
+        for _name, _label, page in self.pages:
+            if hasattr(page, "shutdown"):
+                page.shutdown()
+        super().closeEvent(event)
 
 
 def main():

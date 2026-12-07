@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
 import re
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import webbrowser
 
 from ddgs import DDGS
+import requests
 
 from config import DOWNLOADED_IMAGES_DIR
 from tools.image_search import display_image, download_thumbnail
@@ -49,6 +51,113 @@ def parse_video_filters(raw_query: str) -> Tuple[str, Dict[str, Optional[str]]]:
     return text, filters
 
 
+def _extract_yt_data(html_text: str) -> Optional[Dict]:
+    for pat in (
+        r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>",
+        r"ytInitialData\s*=\s*(\{.*?\});",
+    ):
+        match = re.search(pat, html_text, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group(1))
+            except Exception:
+                continue
+    return None
+
+
+def _search_youtube_fallback(query: str, max_results: int = 12) -> List[Dict]:
+    """Fallback video search parsing YouTube's public search page when DuckDuckGo returns no results."""
+    data = None
+    for attempt_timeout in (6, 9):
+        try:
+            resp = requests.get(
+                "https://www.youtube.com/results",
+                params={"search_query": query},
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                timeout=attempt_timeout,
+            )
+            resp.raise_for_status()
+            data = _extract_yt_data(resp.text)
+            if data:
+                break
+        except Exception as error:
+            print(f"Z.E.N.I.T.H: YouTube fallback error: {error}")
+
+    results: List[Dict] = []
+    seen_ids = set()
+
+    def _add_video(vid: str, title: str, dur: str = "", uploader: str = "YouTube"):
+        if not vid or vid in seen_ids or len(results) >= max_results:
+            return
+        seen_ids.add(vid)
+        results.append({
+            "title": title or "YouTube Video",
+            "content": f"https://www.youtube.com/watch?v={vid}",
+            "embed_url": f"https://www.youtube.com/embed/{vid}",
+            "duration": dur or "",
+            "publisher": "YouTube",
+            "uploader": uploader or "YouTube",
+            "images": {
+                "large": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                "medium": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            },
+        })
+
+    def _walk(node):
+        if len(results) >= max_results:
+            return
+        if isinstance(node, dict):
+            for key in ("videoRenderer", "compactVideoRenderer", "gridVideoRenderer"):
+                vr = node.get(key)
+                if isinstance(vr, dict) and vr.get("videoId"):
+                    runs = (vr.get("title") or {}).get("runs") or [{}]
+                    title = runs[0].get("text") or (vr.get("title") or {}).get("simpleText") or "YouTube Video"
+                    dur = (vr.get("lengthText") or {}).get("simpleText") or ""
+                    owner_runs = (vr.get("ownerText") or {}).get("runs") or [{}]
+                    uploader = owner_runs[0].get("text") or "YouTube"
+                    _add_video(vr["videoId"], title, dur, uploader)
+                    return
+
+            lvm = node.get("lockupViewModel")
+            if isinstance(lvm, dict) and lvm.get("contentId") and lvm.get("contentType") == "LOCKUP_CONTENT_TYPE_VIDEO":
+                vid = lvm["contentId"]
+                meta_title = ((lvm.get("metadata") or {}).get("lockupMetadataViewModel") or {}).get("title") or {}
+                title = meta_title.get("content") or "YouTube Video"
+                _add_video(vid, title)
+                return
+
+            for val in node.values():
+                _walk(val)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    if data:
+        _walk(data)
+    if results:
+        return results
+
+    # Final fallback: web text search restricted to YouTube watch links
+    try:
+        with DDGS(timeout=5) as ddgs:
+            for item in ddgs.text(f"site:youtube.com/watch {query}", max_results=max_results * 2):
+                href = item.get("href") or ""
+                m = re.search(r"[?&]v=([A-Za-z0-9_-]{11})", href)
+                if m:
+                    _add_video(m.group(1), item.get("title") or "YouTube Video")
+    except Exception:
+        pass
+    return results
+
+
+def _search_ddg_videos(query: str, kwargs: Dict) -> List[Dict]:
+    with DDGS(timeout=5) as ddgs:
+        return list(ddgs.videos(query, **kwargs))
+
+
 def search_videos(
     query: str,
     resolution: Optional[str] = None,
@@ -65,12 +174,19 @@ def search_videos(
     if duration:
         kwargs["duration"] = duration
 
+    pool = ThreadPoolExecutor(max_workers=1)
     try:
-        with DDGS() as ddgs:
-            return list(ddgs.videos(query, **kwargs))
+        future = pool.submit(_search_ddg_videos, query, kwargs)
+        results = future.result(timeout=6.0)
+        if results:
+            return results
     except Exception as error:
         print(f"Z.E.N.I.T.H: Video search error: {error}")
-        return []
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    yt_query = f"{query} short" if duration == "short" else query
+    return _search_youtube_fallback(yt_query, max_results=max_results)
 
 
 def _pick_thumbnail_url(item: Dict) -> Optional[str]:
@@ -195,17 +311,27 @@ def parse_video_selection(text: str) -> Optional[int]:
     return None
 
 
-def open_video(index: int = 1) -> str:
+def get_video_selection(index: int = 1) -> Tuple[Optional[Dict], str]:
     if not last_video_results:
-        return "No recent video results available. Search for a video first."
+        return None, "No recent video results available. Search for a video first."
     if index < 1 or index > len(last_video_results):
-        return f"Video #{index} is out of range (1–{len(last_video_results)})."
+        return None, f"Video #{index} is out of range (1–{len(last_video_results)})."
 
     item = last_video_results[index - 1]
     url = item.get("url", "")
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None, f"Invalid video URL for #{index}."
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return f"Invalid video URL for #{index}."
+        return None, f"Invalid video URL for #{index}."
+    return item, ""
 
+
+def open_video(index: int = 1) -> str:
+    item, err = get_video_selection(index)
+    if not item:
+        return err
+    url = item["url"]
     webbrowser.open(url)
     return f"Playing Video #{index} in browser: {item['title']} ({url})"

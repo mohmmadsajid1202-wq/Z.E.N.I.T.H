@@ -542,6 +542,332 @@ class ZenithSuiteTests(unittest.TestCase):
             window.switch_page(idx)
         window.close()
 
+    def test_qa_bugfix_regressions(self):
+        import subprocess
+        from tools.system_actions import open_web_url
+        from PySide6.QtWidgets import QAbstractItemView, QApplication
+        from gui.main_window import ZenithWindow
+
+        # 1. Malformed IPv6 URL must return refusal string instead of raising ValueError
+        res_url = open_web_url("http://[invalid")
+        self.assertIn("Refused", res_url)
+
+        # 2. Invalid reminder times must raise ValueError instead of clamping to 23:59
+        ref = datetime(2026, 12, 2, 12, 0, 0)
+        with self.assertRaises(ValueError):
+            parse_reminder_time("25:99", now=ref)
+        with self.assertRaises(ValueError):
+            parse_reminder_time("in 0 min", now=ref)
+        with self.assertRaises(ValueError):
+            parse_reminder_time("not a time", now=ref, strict=True)
+
+        # 3. Media command skipped by memory extractor; short negated/error phrases not hijacked as media follow-ups
+        self.assertFalse(should_extract_memories("show me gif of iron man"))
+        router = RequestRouter(memory=self.memory)
+        media_ctx = {"intent": "image_search", "base_subject": "iron man", "subject": "iron man as gif"}
+        self.assertEqual(router.classify("don't open notepad", last_context=media_ctx), "conversation")
+        self.assertEqual(router.classify("trigger_api_error", last_context=media_ctx), "conversation")
+        self.assertEqual(router.resolve("with red dress", last_context=media_ctx)[0], "image_search")
+
+        # 4. CLI EOF exits cleanly instead of infinite loop
+        proc = subprocess.run(
+            [sys.executable, "-B", "main.py"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            input="",
+            text=True,
+            capture_output=True,
+            timeout=10,
+            env={**os.environ, "ZENITH_TEST_MODE": "1"},
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Goodbye!", proc.stdout)
+
+        # 5. GUI regressions across Core, Routines, Memory, Files, Brain, Tasks
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        pages = {name: page for name, _lbl, page in win.pages}
+
+        # Clear conversation resets last_turn_context
+        self.memory.set_setting("last_turn_context", '{"intent": "image_search", "subject": "mars"}')
+        win.core_page.clear_conversation()
+        self.assertEqual(self.memory.get_setting("last_turn_context", ""), "")
+
+        # Routines Toggle preserves selection
+        rp = pages["ROUTINES"]
+        rp.refresh()
+        rp.routines_list.setCurrentRow(0)
+        rp.toggle_selected()
+        self.assertEqual(rp.routines_list.currentRow(), 0)
+        self.assertTrue(rp.routines_list.wordWrap())
+
+        # MemoryPage wildcard '%' filter returns only exact substring matches
+        mp = pages["MEMORY"]
+        self.memory.save("work", "Testing 100% coverage", importance=3)
+        self.memory.save("work", "Unrelated note", importance=3)
+        mp.search_input.setText("%")
+        mp.refresh()
+        self.assertEqual(mp.memories_list.count(), 1)
+        self.assertTrue(mp.memories_list.wordWrap())
+
+        # BrainPage read-only telemetry, wordWrap, and model switch preserving unsaved name_input
+        bp = pages["BRAIN"]
+        bp.refresh()
+        self.assertEqual(bp.activity_table.editTriggers(), QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.assertTrue(bp.tools_list.wordWrap())
+        bp.name_input.setText("Unsaved Name")
+        bp.name_input.setModified(True)
+        other_idx = 1 if bp.model_combo.count() > 1 and bp.model_combo.currentIndex() == 0 else 0
+        bp.model_combo.setCurrentIndex(other_idx)
+        self.assertNotEqual(self.memory.get_setting("user_name"), "Unsaved Name")
+
+        # FilesPage nonexistent directory message + wordWrap
+        fp = pages["FILES"]
+        self.assertTrue(fp.results_list.wordWrap())
+        fp.folder_input.setText(str(Path(self.tmp_dir.name) / "missing_folder_xyz"))
+        fp.start_indexing()
+        self.assertIn("FOLDER NOT FOUND", fp.stats_label.text())
+
+        # TasksPage invalid time rejected cleanly
+        tp = pages["TASKS"]
+        tp.rem_title_input.setText("Bad time")
+        tp.rem_when_input.setText("25:99")
+        tp.add_reminder()
+        self.assertEqual(self.memory.get_reminders(), [])
+
+        win.close()
+
+    def test_tasks_page_upgrades(self):
+        from unittest.mock import patch
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        import gui.pages.tasks as tasks_mod
+        from gui.main_window import ZenithWindow
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        tp = next(pg for name, _lbl, pg in win.pages if name == "TASKS")
+
+        # 1. Simple chat-box task creation (no steps field or checklist UI)
+        self.assertFalse(hasattr(tp, "task_steps_input"))
+        self.assertFalse(hasattr(tp, "steps_list"))
+        tp.countdown_interval_ms = 40  # Fast ticks for unit test while verifying full 10 -> 1 countdown
+
+        demo_html = Path(self.tmp_dir.name) / "pomodoro.html"
+        demo_html.write_text("<h1>Pomodoro</h1>", encoding="utf-8")
+
+        def _fake_graph_invoke(state):
+            cb = state.get("event_callback")
+            if cb:
+                cb({"type": "thinking", "step": 1, "model": "openai/gpt-oss-20b"})
+                cb({"type": "tool_start", "tool": "write_project_file", "arguments": '{"project_name": "pomo", "relative_path": "pomodoro.html"}'})
+                cb({"type": "tool_done", "tool": "write_project_file", "ok": True, "output": f"Created file: {demo_html}"})
+            return {
+                "response": "Built a clean dark-themed Pomodoro timer webpage.",
+                "tool_calls_log": [{"tool": "write_project_file"}],
+                "artifacts": [{"type": "file", "path": str(demo_html), "name": "pomodoro.html", "project": "pomo"}],
+            }
+
+        fake_graph = SimpleNamespace(invoke=_fake_graph_invoke)
+        launched = []
+
+        tp.task_title_input.setText("Build a Pomodoro timer webpage")
+        with patch.object(tasks_mod, "zenith_graph", fake_graph), \
+             patch.object(tasks_mod, "launch_target_artifact", side_effect=lambda p: launched.append(p) or f"Opened {p}"):
+            tp.add_and_run_task()
+            ticks = 0
+            while (tp.runner is not None and tp.runner.isRunning() or tp._launch_dialog is None) and ticks < 200:
+                QTest.qWait(10)
+                ticks += 1
+
+            # Live Claude-Code events + summary must be visible in chat
+            chat_txt = tp.execution_output.toPlainText()
+            self.assertIn("BINDING", chat_txt)
+            self.assertIn("WORKING", chat_txt)
+            self.assertIn("write_project_file", chat_txt)
+            self.assertIn("WHAT WAS MADE", chat_txt)
+            self.assertIn("Pomodoro timer webpage", chat_txt)
+
+            # Countdown dialog starts at 10 and ticks 9..1 before auto-launching
+            dlg = tp._launch_dialog
+            self.assertIsNotNone(dlg)
+            self.assertGreaterEqual(dlg.remaining, 9)
+            seen_counts = [dlg.countdown_lbl.text()]
+            while dlg.isVisible() and len(seen_counts) < 25:
+                QTest.qWait(15)
+                txt = dlg.countdown_lbl.text()
+                if txt != seen_counts[-1]:
+                    seen_counts.append(txt)
+            QTest.qWait(30)
+
+            for expected in ("9", "8", "7", "6", "5", "4", "3", "2", "1"):
+                self.assertIn(expected, seen_counts)
+            self.assertEqual(launched, [str(demo_html)])
+
+        # 2. Clear completed keeps active tasks, deletes DONE ones, and clear_output clears chat feed
+        self.assertEqual(self.memory.get_tasks()[0]["status"], "completed")
+        tp.task_title_input.setText("Active Followup Task")
+        tp.add_task()
+        self.assertEqual(len(self.memory.get_tasks()), 2)
+        tp.clear_completed_tasks()
+        remaining_tasks = self.memory.get_tasks()
+        self.assertEqual(len(remaining_tasks), 1)
+        self.assertEqual(remaining_tasks[0]["title"], "Active Followup Task")
+
+        tp.clear_output()
+        self.assertEqual(tp.execution_output.toPlainText().strip(), "")
+
+        tp.tasks_list.setCurrentRow(0)
+        tp.delete_selected_task()
+        self.assertEqual(self.memory.get_tasks(), [])
+
+        win.close()
+
+    def test_in_chat_video_playback(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from gui.main_window import ZenithWindow
+        from gui.pages.core import build_video_embed_url
+        import tools.video_search as vid_mod
+
+        # 1. URL normalization checks (YouTube normalized to /watch for QtWebEngine playback)
+        self.assertEqual(
+            build_video_embed_url("https://www.youtube.com/watch?v=k0A5cMcNHs0"),
+            "https://www.youtube.com/watch?v=k0A5cMcNHs0",
+        )
+        self.assertEqual(
+            build_video_embed_url("https://youtu.be/zQn4rhDt0lo"),
+            "https://www.youtube.com/watch?v=zQn4rhDt0lo",
+        )
+        self.assertEqual(
+            build_video_embed_url("", embed_url="https://www.youtube.com/embed/Wb8Tq_HD4E8"),
+            "https://www.youtube.com/watch?v=Wb8Tq_HD4E8",
+        )
+        self.assertEqual(build_video_embed_url("javascript:alert(1)"), "")
+
+        # 2. Graph play_video_handler returns in-chat video_play artifact in ui_mode=True
+        vid_mod.last_video_results = [{
+            "index": 1,
+            "title": "Thor Scene",
+            "url": "https://www.youtube.com/watch?v=k0A5cMcNHs0",
+            "embed_url": "",
+            "duration": "2:36",
+            "publisher": "YouTube",
+            "bytes": None,
+            "path": None,
+        }]
+        brain = ZenithBrain(client=_FakeGroqClient([]), model="openai/gpt-oss-20b")
+        graph = build_zenith_graph(memory=self.memory, brain=brain, registry=build_default_registry(self.memory))
+
+        with patch.object(vid_mod.webbrowser, "open") as mock_open:
+            res = graph.invoke({
+                "messages": [{"role": "user", "content": "play 1"}],
+                "user_input": "play 1",
+                "ui_mode": True,
+            })
+            mock_open.assert_not_called()
+        self.assertEqual(res["intent"], "play_video")
+        self.assertEqual(len(res["artifacts"]), 1)
+        self.assertEqual(res["artifacts"][0]["type"], "video_play")
+        self.assertIn("Playing Video #1 in chat", res["response"])
+
+        # 3. CorePage plays inside InlineVideoPlayer on thumbnail click & "play 1" without clearing thumbnails
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        self.addCleanup(win.close)
+        core = win.core_page
+
+        loaded_calls = []
+        fake_view = SimpleNamespace(
+            setVisible=lambda _v: None,
+            setHtml=lambda html_txt, base_url=None: loaded_calls.append(("html", html_txt, base_url.toString() if base_url else "")),
+            setUrl=lambda u: loaded_calls.append(("url", u.toString())),
+        )
+        core.video_player._web_view = fake_view
+        core._render_artifacts([{
+            "type": "video",
+            "url": "https://www.youtube.com/watch?v=k0A5cMcNHs0",
+            "embed_url": "",
+            "title": "Thor Scene",
+            "duration": "2:36",
+            "path": None,
+        }])
+        thumb_btns = core.artifacts_container.findChildren(QPushButton)
+        self.assertEqual(len(thumb_btns), 1)
+        thumb_btns[0].click()
+        self.assertEqual(len(loaded_calls), 1)
+        self.assertEqual(loaded_calls[0], ("url", "https://www.youtube.com/watch?v=k0A5cMcNHs0"))
+
+        # Playing via video_play artifact preserves existing thumbnails
+        core._render_artifacts(res["artifacts"])
+        self.assertEqual(len(loaded_calls), 2)
+        self.assertEqual(len(core.artifacts_container.findChildren(QPushButton)), 1)
+
+        core.clear_conversation()
+        self.assertEqual(loaded_calls[-1], ("url", "about:blank"))
+        self.assertFalse(core.video_player.isVisible())
+
+        # Ordered list in assistant reply must NOT number the next YOU bubble as "3. YOU"
+        core._append_chat_html("Z.E.N.I.T.H", "1. First video\n2. Second video")
+        core._append_chat_html("YOU", "next query")
+        self.assertIsNone(core.response_area.textCursor().currentList())
+
+    def test_video_search_youtube_fallback(self):
+        from unittest.mock import patch
+        import tools.video_search as vid_mod
+
+        class _FailDDGS:
+            def __init__(self, **_kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def videos(self, *_args, **_kwargs):
+                raise RuntimeError("No results found.")
+
+        fake_yt_payload = {
+            "contents": {
+                "videoRenderer": {
+                    "videoId": "abc123XYZ00",
+                    "title": {"runs": [{"text": "Avengers Demo Trailer"}]},
+                    "lengthText": {"simpleText": "2:30"},
+                    "ownerText": {"runs": [{"text": "Marvel"}]},
+                }
+            }
+        }
+        import json
+        fake_html = f"<script>var ytInitialData = {json.dumps(fake_yt_payload)};</script>"
+        fake_resp = SimpleNamespace(text=fake_html, raise_for_status=lambda: None)
+
+        with patch.object(vid_mod, "DDGS", _FailDDGS), \
+             patch.object(vid_mod.requests, "get", return_value=fake_resp):
+            items = vid_mod.search_videos("avengers", max_results=4)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["content"], "https://www.youtube.com/watch?v=abc123XYZ00")
+        self.assertEqual(items[0]["embed_url"], "https://www.youtube.com/embed/abc123XYZ00")
+        self.assertEqual(items[0]["duration"], "2:30")
+
+    def test_image_search_tool_artifact_preserves_is_gif(self):
+        from unittest.mock import patch
+
+        registry = build_default_registry(self.memory)
+        fake_items = [{
+            "path": str(Path(self.tmp_dir.name) / "anim.gif"),
+            "url": "https://example.com/anim.gif",
+            "title": "Animated Clip",
+            "is_gif": True,
+        }]
+        with patch("tools.builtin.fetch_images", return_value=fake_items):
+            res = registry.execute("image_search", {"query": "iron man gif", "type_image": "gif"})
+
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.artifacts), 1)
+        self.assertTrue(res.artifacts[0]["is_gif"])
+
 
 if __name__ == "__main__":
     unittest.main()

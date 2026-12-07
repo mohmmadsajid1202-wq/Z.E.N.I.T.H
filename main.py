@@ -1,20 +1,42 @@
-from groq import Groq
-
 from config import AI_MODEL, APP_NAME, GROQ_API_KEY
-from core.graph import zenith_graph
 from core.router import is_private_request
 from memory_extractor import extract_memories, should_extract_memories
 from memory_system.manager import MemoryManager
 
 # ==========================================
-# INITIALIZATION
+# LAZY INITIALIZATION
 # ==========================================
 
-memory = MemoryManager()
-memory.initialize()
-
-client = Groq(api_key=GROQ_API_KEY)
+memory = None
+client = None
+zenith_graph = None
 pending_memories = []
+
+
+def _get_memory() -> MemoryManager:
+    global memory
+    if memory is None:
+        memory = MemoryManager()
+        memory.initialize()
+    return memory
+
+
+def _get_client():
+    global client
+    if client is None:
+        from groq import Groq
+
+        client = Groq(api_key=GROQ_API_KEY)
+    return client
+
+
+def _get_graph():
+    global zenith_graph
+    if zenith_graph is None:
+        from core.graph import zenith_graph as default_graph
+
+        zenith_graph = default_graph
+    return zenith_graph
 
 
 # ==========================================
@@ -22,13 +44,14 @@ pending_memories = []
 # ==========================================
 
 def save_pending_memories() -> int:
+    mem = _get_memory()
     saved_count = 0
 
     for item in pending_memories:
-        before = len(memory.get_all())
+        before = len(mem.get_all())
         replaces_id = item.get("replaces_id")
         if replaces_id:
-            memory.supersede(
+            mem.supersede(
                 replaces_id,
                 item["category"],
                 item["information"],
@@ -36,12 +59,12 @@ def save_pending_memories() -> int:
             )
             saved_count += 1
         else:
-            memory.save(
+            mem.save(
                 item["category"],
                 item["information"],
                 importance=item.get("importance", 3),
             )
-            after = len(memory.get_all())
+            after = len(mem.get_all())
             if after > before:
                 saved_count += 1
 
@@ -58,10 +81,11 @@ def discard_pending_memories() -> None:
 # ==========================================
 
 def process_memory_extraction(user_input: str) -> None:
-    active_model = memory.get_setting("ai_model", AI_MODEL)
-    existing_memories = memory.get_all()
+    mem = _get_memory()
+    active_model = mem.get_setting("ai_model", AI_MODEL)
+    existing_memories = mem.get_all()
     extracted = extract_memories(
-        client,
+        _get_client(),
         user_input,
         existing_memories=existing_memories,
         model=active_model,
@@ -113,7 +137,9 @@ def main() -> None:
                 break
 
             if command in {"clear", "clear chat", "new chat"}:
-                memory.clear_chat()
+                mem = _get_memory()
+                mem.clear_chat()
+                mem.set_setting("last_turn_context", "")
                 print(f"\n{APP_NAME}: Conversation history cleared.")
                 continue
 
@@ -134,13 +160,14 @@ def main() -> None:
             if command.startswith("remember that ") and not private_turn:
                 information = user_input[len("remember that "):].strip()
                 if information:
-                    memory.save("general", information)
+                    _get_memory().save("general", information)
                     print(f"\n{APP_NAME}: Memory saved.")
                 else:
                     print(f"\n{APP_NAME}: What should I remember?")
                 continue
 
-            conversation = memory.get_chat_history(limit=12)
+            mem = _get_memory()
+            conversation = mem.get_chat_history(limit=12)
             conversation.append({"role": "user", "content": user_input})
 
             stream_started = {"value": False}
@@ -152,13 +179,13 @@ def main() -> None:
                     stream_started["value"] = True
                 print(token, end="", flush=True)
 
-            result = zenith_graph.invoke({
+            result = _get_graph().invoke({
                 "messages": conversation,
                 "memories": [],
                 "user_input": user_input,
                 "intent": "",
                 "response": "",
-                "model": memory.get_setting("ai_model", AI_MODEL),
+                "model": mem.get_setting("ai_model", AI_MODEL),
                 "ui_mode": False,
                 "stream_callback": _on_token,
             })
@@ -180,13 +207,13 @@ def main() -> None:
                 print(f"{APP_NAME}: {answer}")
 
             if not private_turn:
-                memory.save_chat("user", user_input)
+                mem.save_chat("user", user_input)
                 stored_answer = (
                     "[Displayed saved memories]"
                     if result.get("intent") == "memory"
                     else answer
                 )
-                memory.save_chat("assistant", stored_answer)
+                mem.save_chat("assistant", stored_answer)
 
                 if should_extract_memories(user_input):
                     try:
@@ -194,7 +221,7 @@ def main() -> None:
                     except Exception as error:
                         print(f"\n{APP_NAME}: Memory extraction failed:", error)
 
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             print(f"\n\n{APP_NAME}: Goodbye!")
             break
         except Exception as error:

@@ -1,5 +1,6 @@
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
@@ -43,7 +44,7 @@ class BrainPage(QWidget):
         settings_row.addWidget(QLabel("Active Model:"))
         self.model_combo = QComboBox()
         self.model_combo.addItems(AVAILABLE_MODELS)
-        self.model_combo.currentTextChanged.connect(self._save_settings)
+        self.model_combo.currentTextChanged.connect(self._save_model_setting)
         settings_row.addWidget(self.model_combo)
 
         settings_row.addWidget(QLabel("User Name:"))
@@ -74,6 +75,8 @@ class BrainPage(QWidget):
         t_lbl.setObjectName("sectionLabel")
         tools_col.addWidget(t_lbl)
         self.tools_list = QListWidget()
+        self.tools_list.setWordWrap(True)
+        self.tools_list.setUniformItemSizes(False)
         tools_col.addWidget(self.tools_list, 1)
 
         # Right: Telemetry & Activity Log
@@ -82,6 +85,7 @@ class BrainPage(QWidget):
         l_lbl.setObjectName("sectionLabel")
         logs_col.addWidget(l_lbl)
         self.activity_table = QTableWidget(0, 3)
+        self.activity_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.activity_table.setHorizontalHeaderLabels(["EVENT", "SUMMARY", "TIMESTAMP"])
         self.activity_table.horizontalHeader().setStretchLastSection(True)
         self.activity_table.setColumnWidth(0, 120)
@@ -100,7 +104,8 @@ class BrainPage(QWidget):
             self.model_combo.setCurrentIndex(idx)
         self.model_combo.blockSignals(False)
 
-        self.name_input.setText(self.memory.get_setting("user_name", "Commander"))
+        if not self.name_input.isModified():
+            self.name_input.setText(self.memory.get_setting("user_name", "Commander"))
         self.auto_mem_cb.setChecked(self.memory.get_setting("auto_extract_memory", "1") == "1")
         self.tts_cb.setChecked(self.memory.get_setting("tts_enabled", "0") == "1")
 
@@ -115,10 +120,16 @@ class BrainPage(QWidget):
             self.activity_table.setItem(row_idx, 1, QTableWidgetItem(entry["summary"]))
             self.activity_table.setItem(row_idx, 2, QTableWidgetItem(str(entry["created_at"])))
 
+    def _save_model_setting(self, model_name: str):
+        self.memory.set_setting("ai_model", model_name)
+        self.memory.log_activity("settings", f"Switched AI model to {model_name}")
+        self.data_changed.emit()
+
     def _save_settings(self):
         self.memory.set_setting("ai_model", self.model_combo.currentText())
         if self.name_input.text().strip():
             self.memory.set_setting("user_name", self.name_input.text().strip())
+        self.name_input.setModified(False)
         self.memory.set_setting("auto_extract_memory", "1" if self.auto_mem_cb.isChecked() else "0")
         self.memory.set_setting("tts_enabled", "1" if self.tts_cb.isChecked() else "0")
         self.memory.log_activity("settings", f"Updated Brain settings (model={self.model_combo.currentText()})")

@@ -79,6 +79,8 @@ class FilesPage(QWidget):
         root.addLayout(search_row)
 
         self.results_list = QListWidget()
+        self.results_list.setWordWrap(True)
+        self.results_list.setUniformItemSizes(False)
         self.results_list.itemDoubleClicked.connect(self.open_selected_file)
         root.addWidget(self.results_list, 1)
 
@@ -109,6 +111,9 @@ class FilesPage(QWidget):
     def start_indexing(self):
         target = self.folder_input.text().strip()
         if not target:
+            return
+        if not Path(target).is_dir():
+            self.stats_label.setText(f"FOLDER NOT FOUND: {target}")
             return
         self.index_btn.setEnabled(False)
         self.index_btn.setText("Indexing...")

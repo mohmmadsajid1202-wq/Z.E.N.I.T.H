@@ -44,14 +44,20 @@ def launch_application(app_name: str) -> str:
     for candidate in candidates:
         resolved = shutil.which(candidate) or (candidate if os.path.exists(candidate) else None)
         if resolved:
-            subprocess.Popen([resolved], close_fds=True)
-            return f"Launched {key} ({resolved})."
+            try:
+                subprocess.Popen([resolved], close_fds=True)
+                return f"Launched {key} ({resolved})."
+            except OSError as exc:
+                return f"Failed to launch {key}: {exc}."
 
     return f"Could not find executable for '{key}' on this machine."
 
 
 def open_web_url(url: str) -> str:
-    parsed = urlparse((url or "").strip())
+    try:
+        parsed = urlparse((url or "").strip())
+    except ValueError:
+        return "Refused to open URL: only valid http:// or https:// URLs are allowed."
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return "Refused to open URL: only valid http:// or https:// URLs are allowed."
     webbrowser.open(parsed.geturl())

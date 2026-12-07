@@ -195,7 +195,10 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
         )
 
     def _create_reminder(args: CreateReminderArgs) -> ToolResult:
-        iso_time = parse_reminder_time(args.when)
+        try:
+            iso_time = parse_reminder_time(args.when)
+        except ValueError as exc:
+            return ToolResult(ok=False, output=str(exc))
         rem_id = memory.add_reminder(args.title, iso_time)
         memory.log_activity("reminder_create", f"Reminder '{args.title}' at {iso_time}", {"id": rem_id})
         return ToolResult(ok=True, output=f"Reminder #{rem_id} set for {iso_time}: {args.title}", data={"id": rem_id, "remind_at": iso_time})
@@ -264,7 +267,16 @@ def build_default_registry(memory: MemoryManager) -> ToolRegistry:
         memory.log_activity("image_search", f"Image search: {args.query}", {"count": len(items)})
         if not items:
             return ToolResult(ok=True, output="No accessible images found.", data=[])
-        artifacts = [{"type": "image", "path": item["path"], "url": item["url"], "title": item["title"]} for item in items if item.get("path")]
+        artifacts = [
+            {
+                "type": "image",
+                "path": item["path"],
+                "url": item["url"],
+                "title": item["title"],
+                "is_gif": bool(item.get("is_gif", False)),
+            }
+            for item in items if item.get("path")
+        ]
         summary = "\n".join(f"- {a['title'] or 'Image'}: {a['path']}" for a in artifacts)
         return ToolResult(ok=True, output=f"Downloaded {len(artifacts)} image(s):\n{summary}", data=artifacts, artifacts=artifacts)
 

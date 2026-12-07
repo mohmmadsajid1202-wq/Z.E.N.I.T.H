@@ -1,10 +1,12 @@
 from datetime import datetime
 import math
+import re
 from typing import Dict, List
+from urllib.parse import parse_qs, urlparse
 
 from groq import Groq
 from markdown_it import MarkdownIt
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -15,6 +17,8 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QTextBlockFormat,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -35,15 +39,231 @@ from core.router import is_private_request
 from core.voice import VoiceEngine
 from memory_extractor import extract_memories, should_extract_memories
 from memory_system.manager import MemoryManager
-from tools.system_actions import get_system_status
+from tools.system_actions import get_system_status, open_web_url
 from tools.workspace_tools import open_generated_file
 
 _MD = MarkdownIt("commonmark", {"html": False, "breaks": True})
 
 
+def build_video_embed_url(url: str, embed_url: str = "") -> str:
+    """Resolve a playable video URL (normalizing YouTube links to /watch) for in-chat playback."""
+    raw_embed = (embed_url or "").strip()
+    if "<iframe" in raw_embed.lower():
+        m = re.search(r'src=["\']([^"\']+)["\']', raw_embed, re.IGNORECASE)
+        raw_embed = m.group(1).strip() if m else ""
+
+    for candidate in (url, raw_embed):
+        clean = (candidate or "").strip()
+        if not clean:
+            continue
+        try:
+            parsed = urlparse(clean)
+        except ValueError:
+            continue
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            continue
+        host = parsed.netloc.lower()
+        if "youtu.be" in host:
+            vid_id = parsed.path.strip("/").split("/")[0]
+            if vid_id:
+                return f"https://www.youtube.com/watch?v={vid_id}"
+        if "youtube.com" in host or "youtube-nocookie.com" in host:
+            vid_id = ""
+            if parsed.path == "/watch":
+                vid_id = (parse_qs(parsed.query).get("v") or [""])[0]
+            elif parsed.path.startswith(("/embed/", "/shorts/", "/live/")):
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) >= 2:
+                    vid_id = parts[1]
+            if vid_id:
+                return f"https://www.youtube.com/watch?v={vid_id}"
+
+    for candidate in (url, raw_embed):
+        clean = (candidate or "").strip()
+        try:
+            parsed = urlparse(clean)
+            if parsed.scheme in {"http", "https"} and parsed.netloc:
+                return clean
+        except ValueError:
+            continue
+    return ""
+
+
+_YT_FULLSCREEN_JS = """
+(() => {
+  if (!document.getElementById('zenith-yt-style')) {
+    const style = document.createElement('style');
+    style.id = 'zenith-yt-style';
+    style.textContent = `
+      html, body, ytd-app, #page-manager, ytd-watch-flexy {
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+        background: #090D14 !important;
+      }
+      #masthead-container, #secondary, #below, ytd-merch-shelf-renderer, tp-yt-app-drawer {
+        display: none !important;
+      }
+      #movie_player, #player-container, #player {
+        position: fixed !important;
+        inset: 0 !important;
+        left: 0 !important;
+        top: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        max-width: 100vw !important;
+        max-height: 100vh !important;
+        z-index: 99999 !important;
+        background: #000 !important;
+      }
+      .html5-video-container {
+        position: fixed !important;
+        inset: 0 !important;
+        left: 0 !important;
+        top: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+      }
+      video, .html5-main-video {
+        position: fixed !important;
+        inset: 0 !important;
+        left: 0 !important;
+        top: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        max-width: 100vw !important;
+        max-height: 100vh !important;
+        object-fit: contain !important;
+        transform: none !important;
+      }
+      .ytp-chrome-bottom {
+        left: 12px !important;
+        width: calc(100vw - 24px) !important;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  window.dispatchEvent(new Event('resize'));
+  const v = document.querySelector('video');
+  if (v && v.paused) { v.play().catch(() => {}); }
+})();
+"""
+
+
+class InlineVideoPlayer(QFrame):
+    """Collapsible inline video player embedded inside CorePage using lazy QWebEngineView."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("infoCard")
+        self.setFixedHeight(260)
+        self.setVisible(False)
+        self._current_url = ""
+        self._web_view = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self.title_lbl = QLabel("▶ NOW PLAYING")
+        self.title_lbl.setObjectName("cardDetail")
+        self.title_lbl.setWordWrap(False)
+
+        self.browser_btn = QPushButton("Open in Browser")
+        self.browser_btn.setObjectName("secondaryButton")
+        self.browser_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.browser_btn.clicked.connect(self._open_external)
+
+        self.close_btn = QPushButton("Close")
+        self.close_btn.setObjectName("dangerButton")
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.clicked.connect(self.stop)
+
+        header.addWidget(self.title_lbl, 1)
+        header.addWidget(self.browser_btn)
+        header.addWidget(self.close_btn)
+        layout.addLayout(header)
+
+        self.player_host = QVBoxLayout()
+        self.player_host.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(self.player_host, 1)
+
+        self.fallback_lbl = QLabel("")
+        self.fallback_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        self.fallback_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.fallback_lbl.setVisible(False)
+        layout.addWidget(self.fallback_lbl)
+
+    def _ensure_web_view(self):
+        if self._web_view is not None:
+            return self._web_view
+        from PySide6.QtWebEngineCore import QWebEngineSettings
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+
+        view = QWebEngineView(self)
+        settings = view.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
+        view.loadFinished.connect(self._on_page_loaded)
+        self.player_host.addWidget(view, 1)
+        self._web_view = view
+        return view
+
+    def _inject_youtube_player_css(self):
+        if self._web_view is None or not self.isVisible():
+            return
+        try:
+            if "youtube.com/watch" in self._web_view.url().toString().lower():
+                self._web_view.page().runJavaScript(_YT_FULLSCREEN_JS)
+        except Exception:
+            pass
+
+    def _on_page_loaded(self, ok: bool):
+        if not ok:
+            return
+        self._inject_youtube_player_css()
+        QTimer.singleShot(500, self._inject_youtube_player_css)
+
+    def play(self, url: str, title: str = "Video", embed_url: str = ""):
+        self._current_url = url or embed_url
+        clean_title = " ".join((title or "Video").split())[:72]
+        self.title_lbl.setText(f"▶ NOW PLAYING: {clean_title}")
+        target = build_video_embed_url(url, embed_url)
+        if not target:
+            self.fallback_lbl.setText("Invalid video URL.")
+            self.fallback_lbl.setVisible(True)
+            self.setVisible(True)
+            return
+
+        try:
+            view = self._ensure_web_view()
+            self.fallback_lbl.setVisible(False)
+            view.setVisible(True)
+            view.setUrl(QUrl(target))
+        except Exception as exc:
+            self.fallback_lbl.setText(f"Inline player unavailable ({exc}). Click 'Open in Browser'.")
+            self.fallback_lbl.setVisible(True)
+        self.setVisible(True)
+
+    def _open_external(self):
+        if self._current_url:
+            open_web_url(self._current_url)
+
+    def stop(self):
+        if self._web_view is not None:
+            try:
+                self._web_view.setUrl(QUrl("about:blank"))
+            except Exception:
+                pass
+        self._current_url = ""
+        self.setVisible(False)
+
+
 class ChatWorker(QThread):
     response_ready = Signal(dict)
-    memories_proposed = Signal(list)
     error_occurred = Signal(str)
 
     def __init__(self, user_input: str, db_path=None):
@@ -73,50 +293,72 @@ class ChatWorker(QThread):
             })
 
             answer = result.get("response", "")
+            intent = result.get("intent", "conversation")
             if not is_private:
                 memory.save_chat("user", self.user_input)
                 stored_answer = (
                     "[Displayed saved memories]"
-                    if result.get("intent") == "memory"
+                    if intent == "memory"
                     else answer
                 )
                 memory.save_chat("assistant", stored_answer)
+
+            auto_extract = memory.get_setting("auto_extract_memory", "1") == "1"
+            should_extract = (
+                not is_private
+                and auto_extract
+                and bool(GROQ_API_KEY)
+                and intent in {"conversation", "agent_tools"}
+                and should_extract_memories(self.user_input)
+            )
 
             self.response_ready.emit({
                 "response": answer,
                 "artifacts": result.get("artifacts", []),
                 "tool_calls_log": result.get("tool_calls_log", []),
-                "intent": result.get("intent", "conversation"),
+                "intent": intent,
                 "latency_ms": result.get("latency_ms", 0),
                 "model": result.get("model", active_model),
                 "desktop_used": bool(result.get("desktop_context")),
+                "extract_input": self.user_input if should_extract else "",
             })
-
-            auto_extract = memory.get_setting("auto_extract_memory", "1") == "1"
-            if not is_private and auto_extract and GROQ_API_KEY and should_extract_memories(self.user_input):
-                try:
-                    client = Groq(api_key=GROQ_API_KEY)
-                    existing = memory.get_all()
-                    extracted = extract_memories(
-                        client,
-                        self.user_input,
-                        existing_memories=existing,
-                        model=active_model,
-                    )
-                    existing_keys = {
-                        (m["category"], m["information"].strip().lower())
-                        for m in existing
-                    }
-                    fresh = [
-                        item for item in extracted
-                        if (item["category"], item["information"].strip().lower()) not in existing_keys
-                    ]
-                    if fresh:
-                        self.memories_proposed.emit(fresh)
-                except Exception:
-                    pass
         except Exception as error:
             self.error_occurred.emit(str(error))
+
+
+class MemoryExtractWorker(QThread):
+    memories_proposed = Signal(list)
+
+    def __init__(self, user_input: str, db_path=None):
+        super().__init__()
+        self.user_input = user_input
+        self.db_path = db_path
+
+    def run(self):
+        try:
+            memory = MemoryManager(db_path=self.db_path)
+            memory.initialize()
+            active_model = memory.get_setting("ai_model", AI_MODEL)
+            client = Groq(api_key=GROQ_API_KEY)
+            existing = memory.get_all()
+            extracted = extract_memories(
+                client,
+                self.user_input,
+                existing_memories=existing,
+                model=active_model,
+            )
+            existing_keys = {
+                (m["category"], m["information"].strip().lower())
+                for m in existing
+            }
+            fresh = [
+                item for item in extracted
+                if (item["category"], item["information"].strip().lower()) not in existing_keys
+            ]
+            if fresh:
+                self.memories_proposed.emit(fresh)
+        except Exception:
+            pass
 
 
 class TranscribeWorker(QThread):
@@ -407,6 +649,8 @@ class CorePage(QWidget):
         self._last_tools: List[str] = []
         self._last_file_path: str | None = None
         self._active_movies: List[AnimatedGifLabel] = []
+        self._quick_buttons: List[QPushButton] = []
+        self._extract_workers: List[QThread] = []
 
         self.mic_level_signal.connect(self._on_mic_level)
         self.build_ui()
@@ -469,7 +713,7 @@ class CorePage(QWidget):
         # CENTRE COMMAND COCKPIT
         centre = QWidget()
         centre_layout = QVBoxLayout(centre)
-        centre_layout.setContentsMargins(24, 18, 16, 18)
+        centre_layout.setContentsMargins(24, 18, 24, 18)
         centre_layout.setSpacing(12)
 
         # Compact Tactical HUD Header Card
@@ -530,6 +774,10 @@ class CorePage(QWidget):
             "Ask Z.E.N.I.T.H anything—build webpages, search local files, schedule reminders, or run routines..."
         )
         centre_layout.addWidget(self.response_area, 1)
+
+        # Collapsible in-chat video player
+        self.video_player = InlineVideoPlayer()
+        centre_layout.addWidget(self.video_player)
 
         # Inline image artifacts strip
         self.artifacts_scroll = QScrollArea()
@@ -625,48 +873,12 @@ class CorePage(QWidget):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, c=cmd: self.send_command_text(c))
             quick_row.addWidget(button)
+            self._quick_buttons.append(button)
         quick_row.addStretch()
 
         centre_layout.addLayout(quick_row)
 
-        # RIGHT TELEMETRY RAIL
-        right_scroll = QScrollArea()
-        right_scroll.setObjectName("rightPanel")
-        right_scroll.setFixedWidth(345)
-        right_scroll.setWidgetResizable(True)
-
-        right_panel = QFrame()
-        right_panel.setObjectName("rightPanel")
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(6, 18, 18, 18)
-        right_layout.setSpacing(12)
-
-        task_card, self.task_title_lbl, self.task_detail_lbl, self.advance_task_btn = self.make_card(
-            "ACTIVE TASK", "No active task", "Create one via chat or Tasks tab", with_next_btn=True
-        )
-        self.advance_task_btn.clicked.connect(self._advance_active_task)
-        right_layout.addWidget(task_card)
-
-        rem_card, self.rem_title_lbl, self.rem_detail_lbl, _ = self.make_card(
-            "REMINDERS", "No pending reminders", "Say 'Remind me in 10 min...'"
-        )
-        right_layout.addWidget(rem_card)
-
-        brain_card, self.brain_title_lbl, self.brain_detail_lbl, _ = self.make_card(
-            "NEURAL ENGINE", f"●  {AI_MODEL}", "ONLINE"
-        )
-        right_layout.addWidget(brain_card)
-
-        recent_card, self.recent_lbl, self.recent_detail_lbl, _ = self.make_card(
-            "ACTIVITY STREAM", "No recent activity", ""
-        )
-        right_layout.addWidget(recent_card)
-
-        right_layout.addStretch()
-        right_scroll.setWidget(right_panel)
-
         root.addWidget(centre, 1)
-        root.addWidget(right_scroll)
 
     def _append_chat_html(self, speaker: str, body: str, tools: list | None = None, is_error: bool = False):
         body_html = _render_markdown_html(body)
@@ -699,7 +911,15 @@ class CorePage(QWidget):
                 f"Z.E.N.I.T.H{tool_badge}</div>"
                 f"<div style='color:#E2E8F0;'>{body_html}</div></div>"
             )
-        self.response_area.append(block)
+        cursor = self.response_area.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if not self.response_area.document().isEmpty():
+            cursor.insertBlock(QTextBlockFormat())
+        else:
+            cursor.setBlockFormat(QTextBlockFormat())
+        cursor.insertHtml(block)
+        self.response_area.setTextCursor(cursor)
+        self.response_area.ensureCursorVisible()
 
     def _load_recent_chat(self):
         history = self.memory.get_chat_history(limit=6)
@@ -708,7 +928,17 @@ class CorePage(QWidget):
             self._append_chat_html(role, msg.get("content", ""))
 
     def clear_conversation(self):
+        for anim in self._active_movies:
+            anim.stop()
+        self._active_movies.clear()
+        while self.artifacts_layout.count():
+            item = self.artifacts_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._last_file_path = None
+        self.video_player.stop()
         self.memory.clear_chat()
+        self.memory.set_setting("last_turn_context", "")
         self.response_area.clear()
         self.file_banner.setVisible(False)
         self.artifacts_scroll.setVisible(False)
@@ -763,10 +993,14 @@ class CorePage(QWidget):
         self._append_chat_html("Z.E.N.I.T.H", error, is_error=True)
 
     def send_command_text(self, text: str):
+        if getattr(self, "worker", None) is not None and self.worker.isRunning():
+            return
         self.command_input.setText(text)
         self.send_message()
 
     def send_message(self):
+        if getattr(self, "worker", None) is not None and self.worker.isRunning():
+            return
         user_input = self.command_input.text().strip()
         if not user_input:
             return
@@ -776,13 +1010,14 @@ class CorePage(QWidget):
 
         self.run_button.setEnabled(False)
         self.command_input.setEnabled(False)
+        for btn in self._quick_buttons:
+            btn.setEnabled(False)
         self.indicator.set_state("THINKING")
         self.status_sub.setText("● PROCESSING WITH LANGGRAPH AGENT...")
         self.waveform.set_active(True)
 
         self.worker = ChatWorker(user_input, db_path=self.memory.db_path)
         self.worker.response_ready.connect(self.show_response)
-        self.worker.memories_proposed.connect(self.show_proposed_memories)
         self.worker.error_occurred.connect(self.show_error)
         self.worker.finished.connect(self.worker_finished)
         self.worker.start()
@@ -802,10 +1037,41 @@ class CorePage(QWidget):
             self.indicator.set_state("SPEAKING")
             self.voice.speak_async(answer)
 
+        extract_input = payload.get("extract_input", "")
+        if extract_input:
+            mem_worker = MemoryExtractWorker(extract_input, db_path=self.memory.db_path)
+            mem_worker.memories_proposed.connect(self.show_proposed_memories)
+            mem_worker.finished.connect(lambda w=mem_worker: self._cleanup_extract_worker(w))
+            self._extract_workers.append(mem_worker)
+            mem_worker.start()
+
         self.refresh_dashboard()
         self.data_changed.emit()
 
+    def _cleanup_extract_worker(self, worker: QThread):
+        if worker in self._extract_workers:
+            self._extract_workers.remove(worker)
+        worker.deleteLater()
+
+    def play_video_in_chat(self, art: dict):
+        self.video_player.play(
+            url=art.get("url", ""),
+            title=art.get("title", "Video"),
+            embed_url=art.get("embed_url", ""),
+        )
+
     def _render_artifacts(self, artifacts: list):
+        play_items = [a for a in artifacts if a.get("type") == "video_play" and a.get("url")]
+        image_items = [a for a in artifacts if a.get("type") == "image" and a.get("path")]
+        video_items = [a for a in artifacts if a.get("type") == "video" and a.get("url")]
+
+        if play_items:
+            self.play_video_in_chat(play_items[0])
+
+        # Keep existing video thumbnail cards visible when user types "play 1"
+        if play_items and not image_items and not video_items:
+            return
+
         for anim in self._active_movies:
             anim.stop()
         self._active_movies.clear()
@@ -814,9 +1080,6 @@ class CorePage(QWidget):
             item = self.artifacts_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-
-        image_items = [a for a in artifacts if a.get("type") == "image" and a.get("path")]
-        video_items = [a for a in artifacts if a.get("type") == "video" and a.get("url")]
 
         if image_items or video_items:
             for art in image_items:
@@ -845,12 +1108,11 @@ class CorePage(QWidget):
                     self.artifacts_layout.addWidget(lbl)
 
             for art in video_items:
-                from tools.system_actions import open_web_url
                 btn = QPushButton()
                 btn.setObjectName("secondaryButton")
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 dur = f" ({art['duration']})" if art.get("duration") else ""
-                btn.setToolTip(f"▶ Play: {art.get('title', 'Video')}{dur}\n{art['url']}")
+                btn.setToolTip(f"▶ Play in chat: {art.get('title', 'Video')}{dur}\n{art['url']}")
                 if art.get("path"):
                     pix = QPixmap(art["path"])
                     if not pix.isNull():
@@ -859,7 +1121,7 @@ class CorePage(QWidget):
                         btn.setFixedSize(164, 108)
                 else:
                     btn.setText(f"▶ {art.get('title', 'Video')[:18]}{dur}")
-                btn.clicked.connect(lambda _c=False, u=art["url"]: open_web_url(u))
+                btn.clicked.connect(lambda _c=False, item_art=dict(art): self.play_video_in_chat(item_art))
                 self.artifacts_layout.addWidget(btn)
 
             self.artifacts_layout.addStretch()
@@ -920,18 +1182,29 @@ class CorePage(QWidget):
     def worker_finished(self):
         self.run_button.setEnabled(True)
         self.command_input.setEnabled(True)
+        for btn in self._quick_buttons:
+            btn.setEnabled(True)
         self.command_input.setFocus()
         self.indicator.set_state("ONLINE")
         self.status_sub.setText("● NEURAL CORE ONLINE  •  TOOL ENGINE READY")
         self.waveform.set_active(False)
 
-    def _advance_active_task(self):
-        active = self.memory.get_active_task()
-        if not active:
-            return
-        self.memory.advance_task(active["id"])
-        self.refresh_dashboard()
-        self.data_changed.emit()
+    def shutdown(self):
+        self._clock_timer.stop()
+        self.indicator._timer.stop()
+        self.waveform._timer.stop()
+        for anim in self._active_movies:
+            anim.stop()
+        self._active_movies.clear()
+        self.video_player.stop()
+        self.voice.close()
+        if getattr(self, "worker", None) is not None and self.worker.isRunning():
+            self.worker.wait(1500)
+        if getattr(self, "transcribe_worker", None) is not None and self.transcribe_worker.isRunning():
+            self.transcribe_worker.wait(1500)
+        for mw in list(self._extract_workers):
+            if mw.isRunning():
+                mw.wait(1500)
 
     def _update_hud_telemetry(self):
         self.clock_pill.setText(datetime.now().strftime("%H:%M"))
@@ -944,37 +1217,3 @@ class CorePage(QWidget):
     def refresh_dashboard(self):
         self.greeting_label.setText(self._greeting_text())
         self._update_hud_telemetry()
-
-        active = self.memory.get_active_task()
-        if active:
-            self.task_title_lbl.setText(_shorten(active["title"], 44))
-            self.task_detail_lbl.setText(
-                f"STEP {active['current_step']} OF {active['total_steps']}  •  {active['status'].upper()}"
-            )
-            self.advance_task_btn.setVisible(True)
-        else:
-            self.task_title_lbl.setText("No active task")
-            self.task_detail_lbl.setText("Create one via chat or Tasks tab")
-            self.advance_task_btn.setVisible(False)
-
-        pending_rems = self.memory.get_reminders(status="pending")
-        if pending_rems:
-            nxt = pending_rems[0]
-            self.rem_title_lbl.setText(_shorten(nxt["title"], 44))
-            self.rem_detail_lbl.setText(f"{nxt['remind_at']}  ({len(pending_rems)} pending)")
-        else:
-            self.rem_title_lbl.setText("No pending reminders")
-            self.rem_detail_lbl.setText("All caught up")
-
-        model_name = self.memory.get_setting("ai_model", AI_MODEL)
-        self.brain_title_lbl.setText(f"●  {model_name}")
-        tools_txt = f"  •  Tools: {', '.join(self._last_tools)}" if self._last_tools else ""
-        self.brain_detail_lbl.setText(f"LAST LATENCY: {self._last_latency_ms}ms{tools_txt}")
-
-        recent = self.memory.get_recent_activity(limit=3)
-        if recent:
-            self.recent_lbl.setText("\n".join(f"• {_shorten(r['summary'], 42)}" for r in recent))
-            self.recent_detail_lbl.setText(str(recent[0].get("created_at", "")))
-        else:
-            self.recent_lbl.setText("No recent activity")
-            self.recent_detail_lbl.setText("")
