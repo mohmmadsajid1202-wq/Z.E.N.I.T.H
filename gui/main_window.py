@@ -22,7 +22,7 @@ from gui.pages.files import FilesPage
 from gui.pages.memory import MemoryPage
 from gui.pages.routines import RoutinesPage
 from gui.pages.tasks import TasksPage
-from gui.styles import ZENITH_STYLE
+from gui.styles import AVAILABLE_THEMES, DEFAULT_THEME, build_zenith_style, resolve_theme_name
 from memory_system.manager import MemoryManager
 
 
@@ -34,7 +34,7 @@ class ZenithWindow(QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.resize(1360, 840)
-        self.setMinimumSize(960, 620)
+        self.setMinimumSize(880, 580)
 
         root_widget = QWidget()
         root_layout = QHBoxLayout(root_widget)
@@ -44,7 +44,7 @@ class ZenithWindow(QMainWindow):
         # LEFT NAVIGATION SIDEBAR
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(155)
+        sidebar.setFixedWidth(148)
 
         nav_layout = QVBoxLayout(sidebar)
         nav_layout.setContentsMargins(0, 20, 0, 16)
@@ -64,13 +64,15 @@ class ZenithWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.core_page = CorePage(self.memory)
         self.core_page.voice_action_requested.connect(self.handle_voice_app_action)
+        self.brain_page = BrainPage(self.memory)
+        self.brain_page.theme_changed.connect(self.apply_theme)
         self.pages = [
             ("CORE", "◉  CORE", self.core_page),
             ("TASKS", "✓  TASKS", TasksPage(self.memory)),
             ("ROUTINES","⚡ ROUTINES", RoutinesPage(self.memory)),
             ("MEMORY", "◈  MEMORY", MemoryPage(self.memory)),
             ("FILES", "▤  FILES", FilesPage(self.memory)),
-            ("BRAIN", "⚙  BRAIN", BrainPage(self.memory)),
+            ("BRAIN", "⚙  BRAIN", self.brain_page),
         ]
 
         self.nav_buttons = []
@@ -109,6 +111,26 @@ class ZenithWindow(QMainWindow):
         self.reminder_timer = QTimer(self)
         self.reminder_timer.timeout.connect(self.check_due_reminders)
         self.reminder_timer.start(5000)
+
+        saved_theme = self.memory.get_setting("ui_theme", DEFAULT_THEME)
+        self.apply_theme(saved_theme, persist=False)
+
+    def apply_theme(self, theme_name: str, persist: bool = True):
+        resolved = resolve_theme_name(theme_name)
+        if persist:
+            self.memory.set_setting("ui_theme", resolved)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_zenith_style(resolved))
+        for _name, _label, page in self.pages:
+            if hasattr(page, "apply_theme"):
+                page.apply_theme(resolved)
+        if hasattr(self, "brain_page") and hasattr(self.brain_page, "theme_combo"):
+            idx = self.brain_page.theme_combo.findText(resolved)
+            if idx >= 0 and self.brain_page.theme_combo.currentIndex() != idx:
+                self.brain_page.theme_combo.blockSignals(True)
+                self.brain_page.theme_combo.setCurrentIndex(idx)
+                self.brain_page.theme_combo.blockSignals(False)
 
     def _focus_core_input(self):
         self.switch_page(0)
@@ -151,9 +173,18 @@ class ZenithWindow(QMainWindow):
         if action in {"enable_tts", "disable_tts"}:
             val = "1" if action == "enable_tts" else "0"
             self.memory.set_setting("tts_enabled", val)
-            brain_pg = next((pg for name, _lbl, pg in self.pages if name == "BRAIN"), None)
-            if brain_pg is not None and hasattr(brain_pg, "tts_cb"):
-                brain_pg.tts_cb.setChecked(val == "1")
+            if hasattr(self.brain_page, "tts_cb"):
+                self.brain_page.tts_cb.setChecked(val == "1")
+            self.refresh_all_pages()
+            return
+        if action == "set_theme":
+            if payload:
+                target = resolve_theme_name(payload)
+            else:
+                cur = resolve_theme_name(self.memory.get_setting("ui_theme", DEFAULT_THEME))
+                idx = AVAILABLE_THEMES.index(cur) if cur in AVAILABLE_THEMES else 0
+                target = AVAILABLE_THEMES[(idx + 1) % len(AVAILABLE_THEMES)]
+            self.apply_theme(target, persist=True)
             self.refresh_all_pages()
 
     def check_due_reminders(self):
@@ -180,7 +211,7 @@ class ZenithWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyleSheet(ZENITH_STYLE)
+    app.setStyleSheet(build_zenith_style(DEFAULT_THEME))
 
     window = ZenithWindow()
     window.show()

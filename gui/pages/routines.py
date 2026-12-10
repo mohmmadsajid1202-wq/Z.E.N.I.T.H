@@ -27,8 +27,8 @@ class RoutinesPage(QWidget):
 
     def build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
 
         title = QLabel("AUTOMATION ROUTINES")
         title.setObjectName("pageTitle")

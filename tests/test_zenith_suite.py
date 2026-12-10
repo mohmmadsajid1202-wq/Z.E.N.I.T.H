@@ -1191,6 +1191,61 @@ class ZenithSuiteTests(unittest.TestCase):
         finally:
             win.close()
 
+    def test_dynamic_themes_and_ui_polish(self):
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import ZenithWindow
+        from gui.styles import AVAILABLE_THEMES, build_zenith_style, resolve_theme_name
+
+        # 1. Theme resolution and QSS generation across all curated palettes
+        self.assertEqual(AVAILABLE_THEMES, [
+            "Arc-Reactor Cyan",
+            "Mark-85 Gold & Crimson",
+            "Obsidian Minimal",
+            "Neural Emerald",
+        ])
+        self.assertEqual(resolve_theme_name("gold"), "Mark-85 Gold & Crimson")
+        self.assertEqual(resolve_theme_name("obsidian"), "Obsidian Minimal")
+        self.assertEqual(resolve_theme_name("emerald"), "Neural Emerald")
+        for tname in AVAILABLE_THEMES:
+            qss = build_zenith_style(tname)
+            self.assertIn("#commandDock", qss)
+            self.assertIn("#videoThumbButton", qss)
+
+        # 2. Live theme switching via BrainPage combo + voice command syncs QSS & HUD visualizers
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        try:
+            self.assertLessEqual(win.minimumWidth(), 880)
+            self.assertGreaterEqual(win.core_page.mic_button.minimumWidth(), 80)
+
+            bp = win.brain_page
+            bp.theme_combo.setCurrentText("Mark-85 Gold & Crimson")
+            self.assertEqual(self.memory.get_setting("ui_theme"), "Mark-85 Gold & Crimson")
+            self.assertEqual(win.core_page._palette.accent, "#F59E0B")
+            self.assertEqual(win.core_page.indicator._palette.accent, "#F59E0B")
+            self.assertEqual(win.core_page.waveform._palette.accent, "#F59E0B")
+            self.assertEqual(win.core_page.jarvis_stage._palette.accent, "#F59E0B")
+            self.assertIn("#F59E0B", app.styleSheet())
+
+            # Voice/command theme switch & cycle
+            win.core_page.send_command_text("switch theme to neural emerald")
+            self.assertEqual(self.memory.get_setting("ui_theme"), "Neural Emerald")
+            self.assertEqual(bp.theme_combo.currentText(), "Neural Emerald")
+            self.assertEqual(win.core_page.indicator._palette.accent, "#10B981")
+
+            win.core_page.send_command_text("change theme")
+            self.assertEqual(self.memory.get_setting("ui_theme"), "Arc-Reactor Cyan")
+
+            # Custom widgets render cleanly under each theme
+            for tname in AVAILABLE_THEMES:
+                win.apply_theme(tname)
+                self.assertFalse(win.core_page.indicator.grab().isNull())
+                self.assertFalse(win.core_page.waveform.grab().isNull())
+                self.assertFalse(win.core_page.jarvis_stage.grab().isNull())
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

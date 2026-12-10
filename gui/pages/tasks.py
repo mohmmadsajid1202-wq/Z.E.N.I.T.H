@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from config import AI_MODEL
 from core.graph import zenith_graph
+from gui.styles import ThemePalette, get_theme_palette
 from memory_system.manager import MemoryManager
 from tools.task_tools import parse_reminder_time
 from tools.workspace_tools import open_generated_file
@@ -31,15 +32,16 @@ from tools.workspace_tools import open_generated_file
 _MD = MarkdownIt("commonmark", {"html": False, "breaks": True})
 
 
-def _render_markdown_html(text: str) -> str:
+def _render_markdown_html(text: str, palette: ThemePalette | None = None) -> str:
+    p = palette or get_theme_palette()
     rendered = _MD.render(text or "")
     rendered = rendered.replace(
         "<code>",
-        "<code style='background-color:#1E293B; color:#7DD3FC; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace;'>",
+        f"<code style='background-color:{p.bg_elevated}; color:{p.accent_bright}; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace;'>",
     )
     rendered = rendered.replace(
         "<pre>",
-        "<pre style='background-color:#090D14; color:#BAE6FD; padding:10px; border:1px solid #1E293B; border-radius:8px; font-family:Consolas, monospace;'>",
+        f"<pre style='background-color:{p.bg_app}; color:{p.accent_bright}; padding:10px; border:1px solid {p.border}; border-radius:8px; font-family:Consolas, monospace;'>",
     )
     return rendered
 
@@ -162,8 +164,10 @@ class TaskLaunchDialog(QDialog):
         seconds: int = 10,
         interval_ms: int = 1000,
         parent: Optional[QWidget] = None,
+        palette: Optional[ThemePalette] = None,
     ):
         super().__init__(parent)
+        p = palette or get_theme_palette()
         self.task_title = task_title
         self.target_path = target_path
         self.remaining = max(1, int(seconds))
@@ -177,14 +181,14 @@ class TaskLaunchDialog(QDialog):
 
         self.heading_lbl = QLabel(f"Opening task '{task_title}' in {self.remaining} seconds...")
         self.heading_lbl.setWordWrap(True)
-        self.heading_lbl.setStyleSheet("color: #38BDF8; font-size: 14px; font-weight: bold;")
+        self.heading_lbl.setStyleSheet(f"color: {p.accent}; font-size: 14px; font-weight: bold;")
         layout.addWidget(self.heading_lbl)
 
         self.countdown_lbl = QLabel(str(self.remaining))
         self.countdown_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.countdown_lbl.setStyleSheet(
-            "color: #F8FAFC; font-size: 40px; font-weight: bold; "
-            "background-color: #111928; border: 1px solid #1E2E46; border-radius: 12px; padding: 10px;"
+            f"color: {p.text_primary}; font-size: 40px; font-weight: bold; "
+            f"background-color: {p.bg_card}; border: 1px solid {p.border}; border-radius: 12px; padding: 10px;"
         )
         layout.addWidget(self.countdown_lbl)
 
@@ -195,7 +199,7 @@ class TaskLaunchDialog(QDialog):
             info_text += f"\n{short_sum}"
         self.detail_lbl = QLabel(info_text)
         self.detail_lbl.setWordWrap(True)
-        self.detail_lbl.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        self.detail_lbl.setStyleSheet(f"color: {p.text_muted}; font-size: 12px;")
         layout.addWidget(self.detail_lbl)
 
         btn_row = QHBoxLayout()
@@ -237,6 +241,7 @@ class TasksPage(QWidget):
     def __init__(self, memory: MemoryManager):
         super().__init__()
         self.memory = memory
+        self._palette: ThemePalette = get_theme_palette(self.memory.get_setting("ui_theme"))
         self._last_generated_path: str | None = None
         self.runner: Optional[TaskRunnerWorker] = None
         self._launch_dialog: Optional[TaskLaunchDialog] = None
@@ -245,10 +250,13 @@ class TasksPage(QWidget):
         self.build_ui()
         self.refresh()
 
+    def apply_theme(self, theme_name: str | None = None):
+        self._palette = get_theme_palette(theme_name)
+
     def build_ui(self):
         root = QHBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(20)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(16)
 
         # LEFT: SIMPLE CLAUDE-CODE STYLE TASK RUNNER
         tasks_col = QVBoxLayout()
@@ -381,13 +389,14 @@ class TasksPage(QWidget):
         root.addLayout(rem_col, 2)
 
     def _append_chat_line(self, tag: str, text: str, color: str = "#94A3B8", markdown: bool = False):
+        p = self._palette
         safe_tag = html.escape(tag)
-        body = _render_markdown_html(text) if markdown else html.escape(text)
+        body = _render_markdown_html(text, palette=p) if markdown else html.escape(text)
         block = (
-            f"<div style='margin: 4px 0; padding: 6px 10px; background-color: #111A2B; "
+            f"<div style='margin: 4px 0; padding: 6px 10px; background-color: {p.bg_card}; "
             f"border-left: 3px solid {color}; border-radius: 6px;'>"
             f"<span style='color:{color}; font-weight:bold; font-size:11px;'>{safe_tag}</span> "
-            f"<span style='color:#E2E8F0; font-size:13px;'>{body}</span></div>"
+            f"<span style='color:{p.text_primary}; font-size:13px;'>{body}</span></div>"
         )
         self.execution_output.append(block)
 
@@ -540,6 +549,7 @@ class TasksPage(QWidget):
             seconds=self.countdown_seconds,
             interval_ms=self.countdown_interval_ms,
             parent=self,
+            palette=self._palette,
         )
         dlg.accepted.connect(lambda p=target_path: self._launch_built_target(p))
         self._launch_dialog = dlg

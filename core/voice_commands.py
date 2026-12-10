@@ -9,7 +9,7 @@ VOICE_COMMANDS_HELP_MD = """### Z.E.N.I.T.H Voice-Assisted Command Directory
 - **Media & Video Player:** `"Show video of LangGraph"`, `"Play 1"`, `"Play first"`, `"Close video"`, `"Open in browser"`, `"Show images of Iron Man"`, `"More images"`
 - **Chat, Memory & Workspace:** `"Clear chat"`, `"Save memories"`, `"Discard memories"`, `"Open output"`, `"What do you remember?"`, `"Remember that ..."`
 - **Tasks, Routines & Reminders:** `"Create a task ..."`, `"My tasks"`, `"Complete step"`, `"Remind me in 10 minutes to ..."`, `"Start study mode"`, `"Clear completed tasks"`
-- **System, Clipboard & Web:** `"System status"`, `"Explain what I copied"`, `"Open Chrome / Notepad"`, `"Search the web for ..."`, `"Enable/Disable voice reply"`
+- **System, Themes, Clipboard & Web:** `"System status"`, `"Switch theme to Mark-85"`, `"Change theme"`, `"Explain what I copied"`, `"Open Chrome / Notepad"`, `"Enable/Disable voice reply"`
 """
 
 
@@ -131,5 +131,21 @@ def match_voice_app_command(text: str) -> Optional[VoiceAppAction]:
                     payload=page_name,
                     spoken_reply=f"Opening {page_name.title()}.",
                 )
+
+    if norm in {"change theme", "switch theme", "next theme", "theme badlo"}:
+        return VoiceAppAction(action="set_theme", payload="", spoken_reply="Switched color theme.")
+
+    theme_m = re.match(
+        r"^(?:(?:switch|change|set|use|apply|enable)\s+(?:the\s+)?(?:color\s+|ui\s+)?theme(?:\s+to)?\s+|)(?P<theme>arc[- ]reactor(?:\s+cyan)?|cyan|mark[- ]?85(?:\s+gold(?:\s*&\s*crimson)?)?|gold(?:\s*&\s*crimson)?|iron\s*man|obsidian(?:\s+minimal)?|minimal|neural\s+emerald|emerald)(?:\s+theme)?$",
+        norm,
+        re.IGNORECASE,
+    )
+    if theme_m:
+        raw_theme = theme_m.group("theme").strip()
+        return VoiceAppAction(
+            action="set_theme",
+            payload=raw_theme,
+            spoken_reply=f"Applying {raw_theme} theme.",
+        )
 
     return None

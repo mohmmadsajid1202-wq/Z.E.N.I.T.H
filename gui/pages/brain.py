@@ -3,6 +3,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -15,12 +16,14 @@ from PySide6.QtWidgets import (
 )
 
 from config import AI_MODEL, AVAILABLE_MODELS
+from gui.styles import AVAILABLE_THEMES, DEFAULT_THEME, resolve_theme_name
 from memory_system.manager import MemoryManager
 from tools.builtin import build_default_registry
 
 
 class BrainPage(QWidget):
     data_changed = Signal()
+    theme_changed = Signal(str)
 
     def __init__(self, memory: MemoryManager):
         super().__init__()
@@ -31,27 +34,44 @@ class BrainPage(QWidget):
 
     def build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
 
-        title = QLabel("BRAIN, MODELS, TOOLS & TELEMETRY")
+        title = QLabel("BRAIN, MODELS, THEMES & TELEMETRY")
         title.setObjectName("pageTitle")
         root.addWidget(title)
 
-        settings_row = QHBoxLayout()
-        settings_row.setSpacing(12)
+        settings_card = QFrame()
+        settings_card.setObjectName("infoCard")
+        settings_box = QVBoxLayout(settings_card)
+        settings_box.setContentsMargins(14, 12, 14, 12)
+        settings_box.setSpacing(10)
 
-        settings_row.addWidget(QLabel("Active Model:"))
+        row_top = QHBoxLayout()
+        row_top.setSpacing(10)
+
+        row_top.addWidget(QLabel("Active Model:"))
         self.model_combo = QComboBox()
         self.model_combo.addItems(AVAILABLE_MODELS)
         self.model_combo.currentTextChanged.connect(self._save_model_setting)
-        settings_row.addWidget(self.model_combo)
+        row_top.addWidget(self.model_combo, 1)
 
-        settings_row.addWidget(QLabel("User Name:"))
+        row_top.addWidget(QLabel("Theme Palette:"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(AVAILABLE_THEMES)
+        self.theme_combo.currentTextChanged.connect(self._save_theme_setting)
+        row_top.addWidget(self.theme_combo, 1)
+
+        row_top.addWidget(QLabel("User Name:"))
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Your name")
-        self.name_input.setFixedWidth(180)
-        settings_row.addWidget(self.name_input)
+        self.name_input.setMinimumWidth(140)
+        self.name_input.setMaximumWidth(190)
+        row_top.addWidget(self.name_input)
+        settings_box.addLayout(row_top)
+
+        row_bot = QHBoxLayout()
+        row_bot.setSpacing(14)
 
         self.auto_mem_cb = QCheckBox("Auto Memory Extraction")
         self.tts_cb = QCheckBox("Voice TTS Reply")
@@ -60,14 +80,16 @@ class BrainPage(QWidget):
         save_btn.setObjectName("primaryButton")
         save_btn.clicked.connect(self._save_settings)
 
-        settings_row.addWidget(self.auto_mem_cb)
-        settings_row.addWidget(self.tts_cb)
-        settings_row.addWidget(save_btn)
-        settings_row.addStretch()
-        root.addLayout(settings_row)
+        row_bot.addWidget(self.auto_mem_cb)
+        row_bot.addWidget(self.tts_cb)
+        row_bot.addStretch()
+        row_bot.addWidget(save_btn)
+        settings_box.addLayout(row_bot)
+
+        root.addWidget(settings_card)
 
         panels = QHBoxLayout()
-        panels.setSpacing(16)
+        panels.setSpacing(14)
 
         # Left: Tool Registry Inspector
         tools_col = QVBoxLayout()
@@ -104,6 +126,13 @@ class BrainPage(QWidget):
             self.model_combo.setCurrentIndex(idx)
         self.model_combo.blockSignals(False)
 
+        current_theme = resolve_theme_name(self.memory.get_setting("ui_theme", DEFAULT_THEME))
+        t_idx = self.theme_combo.findText(current_theme)
+        self.theme_combo.blockSignals(True)
+        if t_idx >= 0:
+            self.theme_combo.setCurrentIndex(t_idx)
+        self.theme_combo.blockSignals(False)
+
         if not self.name_input.isModified():
             self.name_input.setText(self.memory.get_setting("user_name", "Commander"))
         self.auto_mem_cb.setChecked(self.memory.get_setting("auto_extract_memory", "1") == "1")
@@ -125,12 +154,24 @@ class BrainPage(QWidget):
         self.memory.log_activity("settings", f"Switched AI model to {model_name}")
         self.data_changed.emit()
 
+    def _save_theme_setting(self, theme_name: str):
+        resolved = resolve_theme_name(theme_name)
+        self.memory.set_setting("ui_theme", resolved)
+        self.memory.log_activity("settings", f"Switched UI theme to {resolved}")
+        self.theme_changed.emit(resolved)
+        self.data_changed.emit()
+
     def _save_settings(self):
         self.memory.set_setting("ai_model", self.model_combo.currentText())
+        self.memory.set_setting("ui_theme", resolve_theme_name(self.theme_combo.currentText()))
         if self.name_input.text().strip():
             self.memory.set_setting("user_name", self.name_input.text().strip())
         self.name_input.setModified(False)
         self.memory.set_setting("auto_extract_memory", "1" if self.auto_mem_cb.isChecked() else "0")
         self.memory.set_setting("tts_enabled", "1" if self.tts_cb.isChecked() else "0")
-        self.memory.log_activity("settings", f"Updated Brain settings (model={self.model_combo.currentText()})")
+        self.memory.log_activity(
+            "settings",
+            f"Updated Brain settings (model={self.model_combo.currentText()}, theme={self.theme_combo.currentText()})",
+        )
+        self.theme_changed.emit(resolve_theme_name(self.theme_combo.currentText()))
         self.data_changed.emit()

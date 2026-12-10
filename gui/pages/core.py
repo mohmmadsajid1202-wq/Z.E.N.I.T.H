@@ -42,6 +42,7 @@ from core.router import is_private_request
 from core.speech_formatter import format_spoken_response
 from core.voice import VoiceEngine
 from core.voice_commands import VOICE_COMMANDS_HELP_MD, match_voice_app_command
+from gui.styles import ThemePalette, get_theme_palette
 from memory_extractor import extract_memories, should_extract_memories
 from memory_system.manager import MemoryManager
 from tools.system_actions import get_system_status, open_web_url
@@ -402,6 +403,7 @@ class ListeningIndicator(QWidget):
     def __init__(self):
         super().__init__()
         self.setFixedSize(118, 118)
+        self._palette: ThemePalette = get_theme_palette()
         self._state = "ONLINE"
         self._level = 0.0
         self._phase = 0.0
@@ -415,6 +417,10 @@ class ListeningIndicator(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(33)
+
+    def set_theme(self, palette: ThemePalette):
+        self._palette = palette
+        self.update()
 
     def trigger_ignition(self):
         """Play Iron-Man arc-reactor lock-on shockwave and rotational startup sweep."""
@@ -467,15 +473,15 @@ class ListeningIndicator(QWidget):
         energy = max(self._level, bass, self._ignition * 0.65)
         pulse = math.sin(self._phase) * 1.4 + (energy * 7.5)
 
+        p = self._palette
         if self._state == "LISTENING":
-            accent = QColor("#F43F5E")
+            accent = QColor(p.listening)
         elif self._state == "THINKING":
-            accent = QColor("#A78BFA")
-        elif self._state == "SPEAKING":
-            accent = QColor("#38BDF8")
+            accent = QColor(p.thinking)
         else:
-            accent = QColor("#38BDF8")
+            accent = QColor(p.accent)
 
+        bright_col = QColor(p.accent_bright)
         accent_soft = QColor(accent.red(), accent.green(), accent.blue(), 110)
 
         glow_r = min(58.0, 52.0 + pulse * 0.7)
@@ -493,7 +499,7 @@ class ListeningIndicator(QWidget):
             shock_r = 18.0 + prog * 39.0
             shock_alpha = int(max(0.0, self._ignition) * 230)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(224, 242, 254, shock_alpha), 2.4))
+            painter.setPen(QPen(QColor(bright_col.red(), bright_col.green(), bright_col.blue(), shock_alpha), 2.4))
             painter.drawEllipse(QRectF(cx - shock_r, cy - shock_r, shock_r * 2, shock_r * 2))
             if prog > 0.18:
                 ring2_r = 16.0 + (prog - 0.18) * 38.0
@@ -517,7 +523,7 @@ class ListeningIndicator(QWidget):
             inner = base_r - 1.5
             outer = min(57.5, base_r + 2.0 + amp * 10.5)
             alpha = int(60 + amp * 195) if (self._audio_active or sweep_boost > 0.05 or i % 2 == 0) else 38
-            col = QColor("#E0F2FE") if sweep_boost > 0.45 else QColor(accent.red(), accent.green(), accent.blue(), min(255, alpha))
+            col = bright_col if sweep_boost > 0.45 else QColor(accent.red(), accent.green(), accent.blue(), min(255, alpha))
             painter.setPen(QPen(col, 1.6 if (self._audio_active or sweep_boost > 0.1) else 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawLine(
                 QPointF(cx + math.cos(ang) * inner, cy + math.sin(ang) * inner),
@@ -540,7 +546,7 @@ class ListeningIndicator(QWidget):
         ox = cx + math.cos(orb_rad) * r_outer
         oy = cy + math.sin(orb_rad) * r_outer
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor("#E0F2FE")))
+        painter.setBrush(QBrush(bright_col))
         painter.drawEllipse(QRectF(ox - 2.5, oy - 2.5, 5.0, 5.0))
 
         # Circular live voice-wave contour inside core perimeter
@@ -558,16 +564,16 @@ class ListeningIndicator(QWidget):
                 else:
                     wave_path.lineTo(px, py)
             wave_path.closeSubpath()
-            painter.setPen(QPen(QColor("#E0F2FE"), 1.3))
+            painter.setPen(QPen(bright_col, 1.3))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(wave_path)
 
-        core_fill = QColor("#3F1220") if self._state == "LISTENING" else QColor("#0E1A2B")
+        core_fill = QColor(p.listening_core_fill) if self._state == "LISTENING" else QColor(p.core_fill)
         painter.setPen(QPen(accent, 1.8))
         painter.setBrush(QBrush(core_fill))
         painter.drawEllipse(QRectF(cx - r_core, cy - r_core, r_core * 2, r_core * 2))
 
-        painter.setPen(QColor("#F8FAFC"))
+        painter.setPen(QColor(p.text_primary))
         font = painter.font()
         font.setPixelSize(8)
         font.setBold(True)
@@ -595,6 +601,7 @@ class WaveformWidget(QWidget):
         self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click to cycle JARVIS audio visualization mode (Dual Core / Spectrum / Oscilloscope)")
+        self._palette: ThemePalette = get_theme_palette()
         self._mode_idx = 0
         self._state = "ONLINE"
         self._source = "idle"
@@ -610,6 +617,10 @@ class WaveformWidget(QWidget):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(33)
+
+    def set_theme(self, palette: ThemePalette):
+        self._palette = palette
+        self.update()
 
     def trigger_ignition(self):
         """Trigger holographic laser scan and energy wave across visualizer bars."""
@@ -691,11 +702,12 @@ class WaveformWidget(QWidget):
         self.update()
 
     def _palette_colors(self):
+        p = self._palette
         if self._state == "LISTENING" or self._source == "mic":
-            return QColor("#FDA4AF"), QColor("#F43F5E"), QColor("#BE123C")
+            return QColor(p.danger_text), QColor(p.listening), QColor(p.danger_border)
         if self._state == "THINKING":
-            return QColor("#DDD6FE"), QColor("#A78BFA"), QColor("#6366F1")
-        return QColor("#7DD3FC"), QColor("#38BDF8"), QColor("#6366F1")
+            return QColor(p.accent_bright), QColor(p.thinking), QColor(p.accent_secondary)
+        return QColor(p.accent_bright), QColor(p.accent), QColor(p.accent_secondary)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -705,10 +717,11 @@ class WaveformWidget(QWidget):
         h = float(self.height())
         mid_y = h / 2.0
         max_h = h - 8.0
+        p = self._palette
         c_top, c_mid, c_bot = self._palette_colors()
 
         # Horizon baseline
-        painter.setPen(QPen(QColor("#1E2E46"), 1.0))
+        painter.setPen(QPen(QColor(p.border), 1.0))
         painter.drawLine(QPointF(0, mid_y), QPointF(w, mid_y))
 
         mode = self.mode
@@ -740,7 +753,7 @@ class WaveformWidget(QWidget):
 
                 if mode == "spectrum" and idx < len(self._peaks):
                     pk = max(val, self._peaks[idx]) * (max_h * 0.5)
-                    cap_col = QColor("#F8FAFC") if self._audio_active else QColor(c_top.red(), c_top.green(), c_top.blue(), 160)
+                    cap_col = QColor(p.text_primary) if self._audio_active else QColor(c_top.red(), c_top.green(), c_top.blue(), 160)
                     painter.fillRect(QRectF(x, mid_y - pk - 1.5, bar_w, 1.5), cap_col)
                     painter.fillRect(QRectF(x, mid_y + pk, bar_w, 1.5), cap_col)
 
@@ -761,28 +774,28 @@ class WaveformWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(c_mid.red(), c_mid.green(), c_mid.blue(), 75), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawPath(path)
-            painter.setPen(QPen(QColor("#E0F2FE") if (self._audio_active or self._ignition > 0.0) else c_top, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(QColor(p.accent_bright) if (self._audio_active or self._ignition > 0.0) else c_top, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawPath(path)
 
         # Holographic laser scanner beam during ignition
         if self._ignition > 0.0:
             scan_x = 4.0 + (1.0 - self._ignition) * max(40.0, usable_w - 8.0)
             beam_alpha = int(min(255, self._ignition * 240))
-            painter.setPen(QPen(QColor(56, 189, 248, int(beam_alpha * 0.45)), 8.0))
+            painter.setPen(QPen(QColor(c_mid.red(), c_mid.green(), c_mid.blue(), int(beam_alpha * 0.45)), 8.0))
             painter.drawLine(QPointF(scan_x, 2.0), QPointF(scan_x, h - 2.0))
-            painter.setPen(QPen(QColor(224, 242, 254, beam_alpha), 1.8))
+            painter.setPen(QPen(QColor(c_top.red(), c_top.green(), c_top.blue(), beam_alpha), 1.8))
             painter.drawLine(QPointF(scan_x, 2.0), QPointF(scan_x, h - 2.0))
 
         # Compact telemetry tag on right edge
         src_tag = "IGNITION" if self._ignition > 0.1 else (self._source.upper() if self._audio_active else self._state)
         mode_tag = self.MODE_LABELS[mode]
-        painter.setPen(QColor("#94A3B8"))
+        painter.setPen(QColor(p.text_muted))
         font = painter.font()
         font.setPixelSize(8)
         font.setBold(True)
         painter.setFont(font)
         painter.drawText(QRectF(w - 72.0, 2.0, 68.0, 14.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, mode_tag)
-        painter.setPen(QColor("#E0F2FE") if self._ignition > 0.1 else (c_mid if self._audio_active else QColor("#64748B")))
+        painter.setPen(QColor(p.accent_bright) if self._ignition > 0.1 else (c_mid if self._audio_active else QColor(p.text_dim)))
         painter.drawText(QRectF(w - 72.0, h - 16.0, 68.0, 14.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, src_tag)
         painter.end()
 
@@ -801,6 +814,7 @@ class JarvisHologramStage(QFrame):
         self.setMinimumHeight(270)
 
         self._state = "ONLINE"
+        self._palette: ThemePalette = get_theme_palette()
         self._source = "idle"
         self._status_text = "VOICE LINK INITIALIZING..."
         self._transcript_text = "Speak naturally — I am listening."
@@ -902,12 +916,18 @@ class JarvisHologramStage(QFrame):
             self._ignition = max(0.0, self._ignition - 0.022)
         self.update()
 
+    def set_theme(self, palette: ThemePalette):
+        self._palette = palette
+        self.caption_lbl.setStyleSheet(f"color: {palette.accent_bright}; font-size: 13px; background: transparent;")
+        self.update()
+
     def _accent_colors(self):
+        p = self._palette
         if self._state == "LISTENING" or self._source == "mic":
-            return QColor("#F43F5E"), QColor("#FDA4AF")
+            return QColor(p.listening), QColor(p.danger_text)
         if self._state == "THINKING":
-            return QColor("#A78BFA"), QColor("#DDD6FE")
-        return QColor("#38BDF8"), QColor("#7DD3FC")
+            return QColor(p.thinking), QColor(p.accent_bright)
+        return QColor(p.accent), QColor(p.accent_bright)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1046,11 +1066,12 @@ class JarvisHologramStage(QFrame):
             painter.drawPath(path)
 
         painter.setPen(QPen(accent, 2.0))
-        core_bg = QColor("#3F1220") if self._state == "LISTENING" else QColor("#0B1628")
+        p = self._palette
+        core_bg = QColor(p.listening_core_fill) if self._state == "LISTENING" else QColor(p.core_fill)
         painter.setBrush(QBrush(core_bg))
         painter.drawEllipse(QRectF(cx - core_r, cy - core_r, core_r * 2.0, core_r * 2.0))
 
-        painter.setPen(QColor("#F8FAFC"))
+        painter.setPen(QColor(p.text_primary))
         f = painter.font()
         f.setPixelSize(max(11, int(core_r * 0.28)))
         f.setBold(True)
@@ -1077,7 +1098,7 @@ class JarvisHologramStage(QFrame):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 85), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawPath(wpath)
-            painter.setPen(QPen(QColor("#E0F2FE"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(bright, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawPath(wpath)
 
         # Stage status header text at top of hologram deck
@@ -1155,16 +1176,17 @@ class AnimatedGifLabel(QLabel):
         self._timer.stop()
 
 
-def _render_markdown_html(text: str) -> str:
+def _render_markdown_html(text: str, palette: ThemePalette | None = None) -> str:
+    p = palette or get_theme_palette()
     rendered = _MD.render(text or "")
     # Style code blocks and inline code cleanly for QTextEdit
     rendered = rendered.replace(
         "<code>",
-        "<code style='background-color:#1E293B; color:#7DD3FC; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace;'>",
+        f"<code style='background-color:{p.bg_elevated}; color:{p.accent_bright}; padding:1px 5px; border-radius:4px; font-family:Consolas, monospace;'>",
     )
     rendered = rendered.replace(
         "<pre>",
-        "<pre style='background-color:#090D14; color:#BAE6FD; padding:10px; border:1px solid #1E293B; border-radius:8px; font-family:Consolas, monospace;'>",
+        f"<pre style='background-color:{p.bg_app}; color:{p.accent_bright}; padding:10px; border:1px solid {p.border}; border-radius:8px; font-family:Consolas, monospace;'>",
     )
     return rendered
 
@@ -1181,6 +1203,7 @@ class CorePage(QWidget):
         super().__init__()
         self.memory = memory or MemoryManager()
         self.memory.initialize()
+        self._palette: ThemePalette = get_theme_palette(self.memory.get_setting("ui_theme"))
         self.voice = VoiceEngine()
         self.pending_memories: List[Dict] = []
         self._voice_session_active = False
@@ -1196,8 +1219,15 @@ class CorePage(QWidget):
         self.vad_speech_start_signal.connect(self._on_vad_speech_start)
         self.vad_utterance_ready_signal.connect(self._on_vad_utterance_ready)
         self.build_ui()
+        self.apply_theme(self._palette.name)
         self._load_recent_chat()
         self.refresh_dashboard()
+
+    def apply_theme(self, theme_name: str | None = None):
+        self._palette = get_theme_palette(theme_name)
+        self.indicator.set_theme(self._palette)
+        self.waveform.set_theme(self._palette)
+        self.jarvis_stage.set_theme(self._palette)
 
         self._clock_timer = QTimer(self)
         self._clock_timer.timeout.connect(self._update_hud_telemetry)
@@ -1261,8 +1291,8 @@ class CorePage(QWidget):
         # CENTRE COMMAND COCKPIT
         centre = QWidget()
         centre_layout = QVBoxLayout(centre)
-        centre_layout.setContentsMargins(24, 18, 24, 18)
-        centre_layout.setSpacing(12)
+        centre_layout.setContentsMargins(18, 14, 18, 14)
+        centre_layout.setSpacing(10)
 
         # Compact Tactical HUD Header Card
         hud_card = QFrame()
@@ -1395,13 +1425,15 @@ class CorePage(QWidget):
 
         self.mic_button = QPushButton("MIC")
         self.mic_button.setObjectName("micButton")
-        self.mic_button.setFixedSize(64, 42)
+        self.mic_button.setMinimumWidth(80)
+        self.mic_button.setFixedHeight(40)
         self.mic_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mic_button.clicked.connect(self.toggle_microphone)
 
         self.run_button = QPushButton("Send")
         self.run_button.setObjectName("runButton")
-        self.run_button.setFixedSize(88, 42)
+        self.run_button.setMinimumWidth(84)
+        self.run_button.setFixedHeight(40)
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.run_button.clicked.connect(self.send_message)
@@ -1415,7 +1447,7 @@ class CorePage(QWidget):
         # Quick Action Chips
         quick_row = QHBoxLayout()
         quick_row.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        quick_row.setSpacing(8)
+        quick_row.setSpacing(6)
 
         for label, cmd in [
             ("⚡ Study Mode", "Start study mode"),
@@ -1437,35 +1469,36 @@ class CorePage(QWidget):
         root.addWidget(centre, 1)
 
     def _append_chat_html(self, speaker: str, body: str, tools: list | None = None, is_error: bool = False):
-        body_html = _render_markdown_html(body)
+        p = self._palette
+        body_html = _render_markdown_html(body, palette=p)
         if is_error:
             block = (
-                "<div style='margin: 8px 0; padding: 10px 14px; background-color: #2B1218; "
-                "border-left: 3px solid #F43F5E; border-radius: 8px;'>"
-                "<div style='color:#FB7185; font-weight:bold; font-size:11px; margin-bottom:4px;'>SYSTEM ERROR</div>"
-                f"<div style='color:#FFE4E6;'>{body_html}</div></div>"
+                f"<div style='margin: 8px 0; padding: 10px 14px; background-color: {p.danger_bg}; "
+                f"border-left: 3px solid {p.listening}; border-radius: 8px;'>"
+                f"<div style='color:{p.danger_text}; font-weight:bold; font-size:11px; margin-bottom:4px;'>SYSTEM ERROR</div>"
+                f"<div style='color:{p.danger_text};'>{body_html}</div></div>"
             )
         elif speaker == "YOU":
             block = (
-                "<div style='margin: 8px 0; padding: 10px 14px; background-color: #162033; "
-                "border-left: 3px solid #64748B; border-radius: 8px;'>"
-                "<div style='color:#94A3B8; font-weight:bold; font-size:11px; letter-spacing:1px; margin-bottom:4px;'>YOU</div>"
-                f"<div style='color:#F1F5F9;'>{body_html}</div></div>"
+                f"<div style='margin: 8px 0; padding: 10px 14px; background-color: {p.bg_elevated}; "
+                f"border-left: 3px solid {p.text_dim}; border-radius: 8px;'>"
+                f"<div style='color:{p.text_muted}; font-weight:bold; font-size:11px; letter-spacing:1px; margin-bottom:4px;'>YOU</div>"
+                f"<div style='color:{p.text_primary};'>{body_html}</div></div>"
             )
         else:
             tool_badge = ""
             if tools:
                 safe_tools = ", ".join(str(t) for t in tools)
                 tool_badge = (
-                    f" <span style='color:#A78BFA; font-size:11px;'>"
+                    f" <span style='color:{p.badge_accent}; font-size:11px;'>"
                     f"[{safe_tools}]</span>"
                 )
             block = (
-                "<div style='margin: 8px 0; padding: 10px 14px; background-color: #111A2B; "
-                "border-left: 3px solid #38BDF8; border-radius: 8px;'>"
-                "<div style='color:#38BDF8; font-weight:bold; font-size:11px; letter-spacing:1px; margin-bottom:4px;'>"
+                f"<div style='margin: 8px 0; padding: 10px 14px; background-color: {p.bg_card}; "
+                f"border-left: 3px solid {p.accent}; border-radius: 8px;'>"
+                f"<div style='color:{p.accent}; font-weight:bold; font-size:11px; letter-spacing:1px; margin-bottom:4px;'>"
                 f"Z.E.N.I.T.H{tool_badge}</div>"
-                f"<div style='color:#E2E8F0;'>{body_html}</div></div>"
+                f"<div style='color:{p.text_primary};'>{body_html}</div></div>"
             )
         cursor = self.response_area.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
@@ -1657,7 +1690,7 @@ class CorePage(QWidget):
                 self.discard_proposed_memories()
         elif act == "voice_help":
             self.show_voice_commands()
-        elif act in {"navigate", "clear_completed_tasks", "clear_file_index", "enable_tts", "disable_tts"}:
+        elif act in {"navigate", "clear_completed_tasks", "clear_file_index", "enable_tts", "disable_tts", "set_theme"}:
             self.voice_action_requested.emit(act, cmd.payload)
 
         if cmd.spoken_reply:
@@ -1803,6 +1836,7 @@ class CorePage(QWidget):
                 if is_gif:
                     anim_lbl = AnimatedGifLabel(path)
                     if anim_lbl.is_valid():
+                        anim_lbl.setObjectName("artifactMedia")
                         anim_lbl.setToolTip(art.get("title") or path)
                         self._active_movies.append(anim_lbl)
                         self.artifacts_layout.addWidget(anim_lbl)
@@ -1811,6 +1845,7 @@ class CorePage(QWidget):
                 pix = QPixmap(path)
                 if not pix.isNull():
                     lbl = QLabel()
+                    lbl.setObjectName("artifactMedia")
                     lbl.setPixmap(
                         pix.scaled(
                             160,
@@ -1824,7 +1859,7 @@ class CorePage(QWidget):
 
             for art in video_items:
                 btn = QPushButton()
-                btn.setObjectName("secondaryButton")
+                btn.setObjectName("videoThumbButton")
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 dur = f" ({art['duration']})" if art.get("duration") else ""
                 btn.setToolTip(f"▶ Play in chat: {art.get('title', 'Video')}{dur}\n{art['url']}")
