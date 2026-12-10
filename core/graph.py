@@ -300,6 +300,7 @@ def build_zenith_graph(
         llm_messages = sanitize_messages_for_llm(state.get("messages", []), meta_question=meta_q)
         last_ctx = state.get("last_context") or {}
         desktop_ctx = state.get("desktop_context") or {}
+        extra_voice = {"voice_mode": True} if state.get("voice_mode") else {}
 
         if intent == "conversation":
             if stream_cb is not None:
@@ -312,6 +313,7 @@ def build_zenith_graph(
                     desktop_context=desktop_ctx,
                     model=state.get("model"),
                     on_token=stream_cb,
+                    **extra_voice,
                 )
                 streamed = True
             else:
@@ -323,6 +325,7 @@ def build_zenith_graph(
                     last_context=last_ctx,
                     desktop_context=desktop_ctx,
                     model=state.get("model"),
+                    **extra_voice,
                 )
                 streamed = False
             tool_calls_log = []
@@ -338,6 +341,7 @@ def build_zenith_graph(
                 registry=tool_registry,
                 model=state.get("model"),
                 on_event=state.get("event_callback"),
+                **extra_voice,
             )
             streamed = False
 

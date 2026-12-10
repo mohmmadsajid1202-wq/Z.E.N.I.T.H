@@ -17,6 +17,7 @@ class ZenithState(TypedDict, total=False):
     model: str
     latency_ms: int
     ui_mode: bool
+    voice_mode: bool
     stream_callback: Optional[Callable[[str], None]]
     event_callback: Optional[Callable[[Dict[str, Any]], None]]
     streamed: bool

@@ -63,6 +63,7 @@ class ZenithWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.core_page = CorePage(self.memory)
+        self.core_page.voice_action_requested.connect(self.handle_voice_app_action)
         self.pages = [
             ("CORE", "◉  CORE", self.core_page),
             ("TASKS", "✓  TASKS", TasksPage(self.memory)),
@@ -127,6 +128,33 @@ class ZenithWindow(QMainWindow):
                 page.refresh_dashboard()
             elif hasattr(page, "refresh"):
                 page.refresh()
+
+    def handle_voice_app_action(self, action: str, payload: str = ""):
+        """Execute cross-tab navigation or page-level actions triggered from voice or command input."""
+        if action == "navigate" and payload:
+            target = payload.upper()
+            for idx, (name, _label, _page) in enumerate(self.pages):
+                if name == target:
+                    self.switch_page(idx)
+                    break
+            return
+        if action == "clear_completed_tasks":
+            tasks_pg = next((pg for name, _lbl, pg in self.pages if name == "TASKS"), None)
+            if tasks_pg is not None and hasattr(tasks_pg, "clear_completed_tasks"):
+                tasks_pg.clear_completed_tasks()
+            return
+        if action == "clear_file_index":
+            files_pg = next((pg for name, _lbl, pg in self.pages if name == "FILES"), None)
+            if files_pg is not None and hasattr(files_pg, "clear_index"):
+                files_pg.clear_index()
+            return
+        if action in {"enable_tts", "disable_tts"}:
+            val = "1" if action == "enable_tts" else "0"
+            self.memory.set_setting("tts_enabled", val)
+            brain_pg = next((pg for name, _lbl, pg in self.pages if name == "BRAIN"), None)
+            if brain_pg is not None and hasattr(brain_pg, "tts_cb"):
+                brain_pg.tts_cb.setChecked(val == "1")
+            self.refresh_all_pages()
 
     def check_due_reminders(self):
         due = self.memory.get_due_reminders()

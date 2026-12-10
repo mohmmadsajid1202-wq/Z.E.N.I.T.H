@@ -77,13 +77,16 @@ _MEMORY_RE = re.compile(
 )
 _MORE_IMAGES_RE = re.compile(r"^(?:more|show more|next)\s+(?:images?|photos?|pics?|gifs?)$")
 _PLAY_VIDEO_RE = re.compile(
-    r"\b(?:play|watch|open)\s+(?:the\s+)?(?:video\s+)?(?:number\s+)?(?:#?\d+|first|second|third|fourth|fifth)(?:\s+video|\s+one)?\b"
+    r"\b(?:"
+    r"(?:play|watch|open|chalao)\s+(?:the\s+)?(?:video\s+)?(?:number\s+)?(?:#?\d+|first|second|third|fourth|fifth|pehla|pehle|doosra|dusra|teesra|tisra)(?:\s+(?:video|clip|one|wala))?|"
+    r"(?:pehla|pehle|doosra|dusra|teesra|tisra|first|second|third)\s+(?:wala\s+)?(?:video\s+)?(?:play|chalao|open)"
+    r")\b"
 )
 _VIDEO_SEARCH_RE = re.compile(
-    r"\b(?:show|give|find|search|play|watch|get|fetch|display)\b.*\b(?:videos?|clips?)\b"
+    r"\b(?:(?:show|give|find|search|play|watch|get|fetch|display)\b.*\b(?:videos?|clips?)|(?:videos?|clips?)\b.*\b(?:dikhao|chalao|show|find|search))\b"
 )
 _IMAGE_SEARCH_RE = re.compile(
-    r"\b(?:show|give|find|search|get|fetch|send|display)\b.*\b(?:images?|photos?|pics?|pictures?|gifs?|wallpapers?)\b"
+    r"\b(?:(?:show|give|find|search|get|fetch|send|display)\b.*\b(?:images?|photos?|pics?|pictures?|gifs?|wallpapers?)|(?:images?|photos?|pics?|pictures?|gifs?|wallpapers?)\b.*\b(?:dikhao|bhejo|show|find))\b"
 )
 _AGENT_TOOLS_RE = re.compile(
     r"\b(?:"

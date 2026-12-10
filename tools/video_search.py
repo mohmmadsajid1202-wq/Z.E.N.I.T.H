@@ -25,6 +25,8 @@ _VIDEO_CMD_RE = re.compile(
 
 def clean_video_query(query: str) -> str:
     cleaned = _VIDEO_CMD_RE.sub(" ", (query or "").strip())
+    if re.search(r"\b(?:dikhao|chalao|batao|bhejo)\b", cleaned, re.IGNORECASE):
+        cleaned = re.sub(r"\b(?:ka|ki|ke|videos?|clips?|dikhao|chalao|batao|bhejo)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"^(?:please|of|for)\s+", "", cleaned.strip(), flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+(?:please)$", "", cleaned.strip(), flags=re.IGNORECASE)
     return " ".join(cleaned.split())
@@ -302,7 +304,13 @@ def parse_video_selection(text: str) -> Optional[int]:
     m = re.search(r"\b(\d+)\b", lowered)
     if m:
         return int(m.group(1))
-    ordinals = {"first": 1, "one": 1, "second": 2, "two": 2, "third": 3, "three": 3, "fourth": 4, "fifth": 5}
+    ordinals = {
+        "first": 1, "one": 1, "pehla": 1, "pehle": 1,
+        "second": 2, "two": 2, "doosra": 2, "dusra": 2,
+        "third": 3, "three": 3, "teesra": 3, "tisra": 3,
+        "fourth": 4, "chautha": 4,
+        "fifth": 5, "panchwa": 5,
+    }
     for word, idx in ordinals.items():
         if word in lowered:
             return idx

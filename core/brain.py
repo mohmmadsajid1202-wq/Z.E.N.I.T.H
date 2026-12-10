@@ -31,6 +31,7 @@ class ZenithBrain:
         last_context: Optional[Dict[str, Any]] = None,
         desktop_context: Optional[Dict[str, Any]] = None,
         tools_enabled: bool = False,
+        voice_mode: bool = False,
     ) -> str:
         memory_context = "\n".join(
             f"- [{item['category']}] {item['information']}"
@@ -90,6 +91,12 @@ class ZenithBrain:
             else ""
         )
 
+        voice_guidance = (
+            "\n- VOICE INTERACTION MODE ACTIVE: Respond like J.A.R.V.I.S. — intelligent, calm, sharp, and concise (1-3 spoken sentences). Avoid raw URLs, noisy timestamps, or markdown tables unless explicitly requested."
+            if voice_mode
+            else ""
+        )
+
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
 
         return f"""You are Z.E.N.I.T.H (Zero-Friction Engine for Neural Intelligence & Task Handling), an advanced personal AI desktop assistant.
@@ -104,7 +111,7 @@ Your responsibilities:
 - Anti-loop rule: If the user corrects you (e.g., "I asked X, not Y" or "that's not what I meant"), acknowledge the correction directly, abandon the previous pattern, and answer what they actually asked without repeating the prior output.
 - Be concise, structured, and helpful.
 - Memory capabilities (if asked what you *can* remember or how your memory works): you can remember durable facts across categories (`personal`, `preference`, `goal`, `project`, `knowledge`, `general`), save explicit facts (`"remember that ..."`), suggest useful facts automatically for confirmation, update or delete outdated facts, and respect privacy commands (`"don't save this"`). Do NOT dump the stored memories table unless the user asks what you *already* remember about them.
-{tool_guidance}
+{tool_guidance}{voice_guidance}
 
 Recent session context:
 {session_block}
@@ -131,6 +138,7 @@ Relevant saved memories:
         pending_reminders: Optional[List[Dict[str, Any]]] = None,
         last_context: Optional[Dict[str, Any]] = None,
         desktop_context: Optional[Dict[str, Any]] = None,
+        voice_mode: bool = False,
     ):
         active_model = model or self.model
         system_prompt = self._build_system_prompt(
@@ -140,6 +148,7 @@ Relevant saved memories:
             last_context=last_context,
             desktop_context=desktop_context,
             tools_enabled=False,
+            voice_mode=voice_mode,
         )
         try:
             response = self.client.chat.completions.create(
@@ -176,6 +185,7 @@ Relevant saved memories:
         last_context: Optional[Dict[str, Any]] = None,
         desktop_context: Optional[Dict[str, Any]] = None,
         on_token: Optional[Callable[[str], None]] = None,
+        voice_mode: bool = False,
     ) -> str:
         """Stream response tokens for low-latency terminal/UI output."""
         active_model = model or self.model
@@ -186,6 +196,7 @@ Relevant saved memories:
             last_context=last_context,
             desktop_context=desktop_context,
             tools_enabled=False,
+            voice_mode=voice_mode,
         )
 
         def _consume(target_model: str) -> str:
@@ -231,6 +242,7 @@ Relevant saved memories:
         model: Optional[str] = None,
         max_iterations: int = MAX_TOOL_ITERATIONS,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+        voice_mode: bool = False,
     ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Run a multi-step tool-calling loop, returning (answer, tool_calls_log, artifacts)."""
         active_model = model or self.model
@@ -242,6 +254,7 @@ Relevant saved memories:
             last_context=last_context,
             desktop_context=desktop_context,
             tools_enabled=bool(openai_tools),
+            voice_mode=voice_mode,
         )
 
         working_messages: List[Dict[str, Any]] = [

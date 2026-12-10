@@ -868,6 +868,329 @@ class ZenithSuiteTests(unittest.TestCase):
         self.assertEqual(len(res.artifacts), 1)
         self.assertTrue(res.artifacts[0]["is_gif"])
 
+    def test_jarvis_audio_visualization_pipeline(self):
+        import builtins
+        import wave
+        from unittest.mock import patch
+        import numpy as np
+        from PySide6.QtWidgets import QApplication
+        from core.audio_visualizer import AudioAnalyzer
+        from core.voice import VoiceEngine
+        from gui.main_window import ZenithWindow
+
+        # 1. AudioAnalyzer separates low vs high frequencies accurately via FFT
+        analyzer = AudioAnalyzer(band_count=28, waveform_points=64, default_sample_rate=16000)
+        t = np.arange(1024, dtype=np.float32) / 16000.0
+
+        low_wave = 0.5 * np.sin(2.0 * np.pi * 220.0 * t)
+        rms_low = analyzer.push_samples(low_wave, sample_rate=16000, source="mic")
+        snap_low = analyzer.snapshot()
+        self.assertGreater(rms_low, 0.1)
+        self.assertTrue(snap_low.active)
+        self.assertEqual(snap_low.source, "mic")
+        self.assertEqual(len(snap_low.bands), 28)
+        self.assertEqual(len(snap_low.waveform), 64)
+        self.assertGreater(max(snap_low.bands[:10]), max(snap_low.bands[-6:]))
+
+        analyzer.clear()
+        high_wave = 0.5 * np.sin(2.0 * np.pi * 3200.0 * t)
+        analyzer.push_samples(high_wave, sample_rate=16000, source="tts")
+        snap_high = analyzer.snapshot()
+        self.assertEqual(snap_high.source, "tts")
+        self.assertGreater(max(snap_high.bands[18:]), max(snap_high.bands[:6]))
+
+        analyzer.clear()
+        snap_idle = analyzer.snapshot()
+        self.assertFalse(snap_idle.active)
+        self.assertEqual(snap_idle.source, "idle")
+
+        # 2. VoiceEngine.play_wav_stream pushes live TTS FFT chunks during playback
+        wav_path = Path(self.tmp_dir.name) / "tts_demo.wav"
+        tone = (np.sin(2.0 * np.pi * 440.0 * t) * 16000.0).astype(np.int16)
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(tone.tobytes())
+
+        written_blocks = []
+
+        class _FakeOutStream:
+            def __init__(self, **_kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def write(self, blk):
+                written_blocks.append(len(blk))
+
+        ve = VoiceEngine(analyzer=AudioAnalyzer())
+        fake_sd = SimpleNamespace(OutputStream=_FakeOutStream)
+        with patch.dict(sys.modules, {"sounddevice": fake_sd}):
+            ok_play = ve.play_wav_stream(str(wav_path), source="tts")
+        self.assertTrue(ok_play)
+        self.assertTrue(written_blocks)
+        tts_snap = ve.analyzer.snapshot()
+        self.assertTrue(tts_snap.active)
+        self.assertEqual(tts_snap.source, "tts")
+
+        # 2b. Hands-free VAD auto-detects speech onset + pause without manual STOP
+        speech_started_flags = []
+        captured_pcm = []
+        fake_time = [10.0]
+
+        class _FakeInputStream:
+            def __init__(self, callback=None, **_kwargs):
+                self.cb = callback
+            def start(self):
+                quiet = np.zeros((512, 1), dtype=np.float32)
+                loud = (0.35 * np.sin(2.0 * np.pi * 300.0 * (np.arange(512, dtype=np.float32) / 16000.0))).reshape(-1, 1)
+                for _ in range(11):
+                    fake_time[0] += 0.032
+                    self.cb(quiet, 512, None, None)
+                for _ in range(12):
+                    fake_time[0] += 0.032
+                    self.cb(loud, 512, None, None)
+                for _ in range(4):
+                    fake_time[0] += 0.35
+                    self.cb(quiet, 512, None, None)
+            def stop(self):
+                pass
+            def close(self):
+                pass
+
+        vad_ve = VoiceEngine(analyzer=AudioAnalyzer())
+        fake_sd_vad = SimpleNamespace(InputStream=_FakeInputStream, OutputStream=_FakeOutStream)
+        import core.voice as voice_mod
+        with patch.dict(sys.modules, {"sounddevice": fake_sd_vad}), \
+             patch.object(voice_mod.time, "monotonic", side_effect=lambda: fake_time[0]):
+            started = vad_ve.start_handsfree_listening(
+                on_speech_start=lambda: speech_started_flags.append(True),
+                on_utterance_captured=lambda pcm: captured_pcm.append(pcm),
+                silence_sec=0.8,
+            )
+            self.assertTrue(started)
+            if vad_ve._vad_thread is not None:
+                vad_ve._vad_thread.join(timeout=2.0)
+
+        self.assertTrue(speech_started_flags)
+        self.assertEqual(len(captured_pcm), 1)
+        self.assertGreater(len(captured_pcm[0]), 512 * 5)
+
+        # 3. CorePage HUD ignition, 3-mode WaveformWidget, one-click Voice Session, & missing mic fallback
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        try:
+            core = win.core_page
+            core.trigger_startup_animation()
+            self.assertGreater(core.indicator._ignition, 0.8)
+            self.assertGreater(core.waveform._ignition, 0.8)
+
+            self.assertEqual(core.waveform.mode, "dual")
+            core.waveform.cycle_mode()
+            self.assertEqual(core.waveform.mode, "spectrum")
+            core.waveform.cycle_mode()
+            self.assertEqual(core.waveform.mode, "oscilloscope")
+            core.waveform.cycle_mode()
+            self.assertEqual(core.waveform.mode, "dual")
+
+            core.voice.analyzer.push_samples(low_wave, sample_rate=16000, source="tts")
+            core._pump_audio_visualizer()
+            self.assertTrue(core.waveform._audio_active)
+            self.assertTrue(core.indicator._audio_active)
+
+            # Render both custom widgets across modes & ignition state without QPainter errors
+            self.assertFalse(core.indicator.grab().isNull())
+            for m in ("dual", "spectrum", "oscilloscope"):
+                core.waveform.set_mode(m)
+                self.assertFalse(core.waveform.grab().isNull())
+
+            # One-click MIC engages full-stage J.A.R.V.I.S. hologram + hands-free session; Show Chat / END VOICE return
+            self.assertIs(core.center_stack.currentWidget(), core.response_area)
+            with patch.object(core.voice, "start_handsfree_listening", return_value=True) as mock_listen, \
+                 patch.object(core.voice, "stop_handsfree_listening") as mock_stop:
+                core.toggle_microphone()
+                self.assertTrue(core._voice_session_active)
+                self.assertIs(core.center_stack.currentWidget(), core.jarvis_stage)
+                self.assertGreater(core.jarvis_stage._ignition, 0.8)
+                self.assertEqual(core.mic_button.text(), "END VOICE")
+                self.assertFalse(core.jarvis_stage.grab().isNull())
+                core.jarvis_stage.chat_toggle_btn.click()
+                self.assertIs(core.center_stack.currentWidget(), core.response_area)
+                self.assertTrue(core._voice_session_active)
+                core.show_hologram_view()
+                self.assertIs(core.center_stack.currentWidget(), core.jarvis_stage)
+                mock_listen.assert_called_once()
+                core.jarvis_stage.end_voice_btn.click()
+                self.assertFalse(core._voice_session_active)
+                self.assertIs(core.center_stack.currentWidget(), core.response_area)
+                self.assertEqual(core.mic_button.text(), "MIC")
+                self.assertTrue(mock_stop.called)
+
+            # Graceful fallback when no sounddevice / mic available
+            real_import = builtins.__import__
+            def _no_sd_import(name, *args, **kwargs):
+                if name == "sounddevice":
+                    raise ImportError("no sounddevice")
+                return real_import(name, *args, **kwargs)
+
+            with patch.object(builtins, "__import__", side_effect=_no_sd_import):
+                core.toggle_microphone()
+            self.assertFalse(core._voice_session_active)
+            self.assertEqual(core.mic_button.text(), "MIC")
+            self.assertIn("microphone unavailable", core.response_area.toPlainText().lower())
+        finally:
+            win.close()
+
+    def test_jarvis_speech_intelligence(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        from core.speech_formatter import clean_media_title, format_spoken_response
+        from gui.main_window import ZenithWindow
+
+        # 1. clean_media_title removes hashtags, durations, URLs, and verbose channel pipes
+        self.assertEqual(
+            clean_media_title("LangGraph Plotting Agent | Free Tutorial #langgraph #ai (3:02:52)"),
+            "LangGraph Plotting Agent",
+        )
+
+        # 2. video_search spoken output summarizes cleanly without URLs or timestamps
+        vid_arts = [
+            {"type": "video", "title": "LangGraph Complete Course #langgraph", "url": "https://youtu.be/1", "duration": "3:02:52"},
+            {"type": "video", "title": "LangGraph Basics", "url": "https://youtu.be/2", "duration": "12:10"},
+            {"type": "video", "title": "Build Graphs", "url": "https://youtu.be/3", "duration": "8:05"},
+            {"type": "video", "title": "Agents Demo", "url": "https://youtu.be/4", "duration": "4:20"},
+        ]
+        raw_vid_answer = (
+            "Found 4 video(s) for 'langgraph':\n"
+            "1. LangGraph Complete Course (3:02:52) — https://youtu.be/1\n"
+            "2. LangGraph Basics (12:10) — https://youtu.be/2"
+        )
+        spoken_vid = format_spoken_response(raw_vid_answer, intent="video_search", artifacts=vid_arts)
+        self.assertIn("4 videos", spoken_vid.lower())
+        self.assertIn("langgraph complete course", spoken_vid.lower())
+        self.assertNotIn("http", spoken_vid.lower())
+        self.assertNotIn("3:02:52", spoken_vid)
+        self.assertNotIn("#", spoken_vid)
+
+        # 3. image_search, play_video, memory, and code markdown cleanup
+        spoken_img = format_spoken_response(
+            "Found and loaded 4 image(s) for 'iron man'.",
+            intent="image_search",
+            artifacts=[{"type": "image", "path": "C:\\demo\\a.jpg"}] * 4,
+        )
+        self.assertEqual(spoken_img, "Loaded 4 images for iron man on screen.")
+
+        spoken_play = format_spoken_response(
+            "Playing Video #1 in chat: Thor Entry | Endgame #marvel",
+            intent="play_video",
+            artifacts=[{"type": "video_play", "index": 1, "title": "Thor Entry | Endgame #marvel"}],
+        )
+        self.assertIn("Playing video 1", spoken_play)
+        self.assertNotIn("#", spoken_play)
+
+        spoken_code = format_spoken_response(
+            "Here is the script:\n```python\nprint('hi')\n```\nCheck https://example.com for docs.",
+            intent="conversation",
+        )
+        self.assertNotIn("```", spoken_code)
+        self.assertNotIn("http", spoken_code)
+        self.assertIn("code is ready on screen", spoken_code.lower())
+
+        # 4. Brain prompt injects J.A.R.V.I.S. voice guidance only when voice_mode=True
+        brain = ZenithBrain(client=_FakeGroqClient([]), model="openai/gpt-oss-20b")
+        self.assertIn("VOICE INTERACTION MODE ACTIVE", brain._build_system_prompt(voice_mode=True))
+        self.assertNotIn("VOICE INTERACTION MODE ACTIVE", brain._build_system_prompt(voice_mode=False))
+
+        # 5. CorePage speaks clean summary in Voice Mode + local voice UI commands
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        try:
+            core = win.core_page
+            spoken_calls = []
+            with patch.object(core.voice, "start_handsfree_listening", return_value=True), \
+                 patch.object(core.voice, "stop_handsfree_listening"), \
+                 patch.object(core.voice, "speak_async", side_effect=lambda txt, on_finished=None: spoken_calls.append(txt)):
+                core.toggle_microphone()
+                core.show_response({
+                    "response": raw_vid_answer,
+                    "intent": "video_search",
+                    "artifacts": vid_arts,
+                })
+                self.assertEqual(len(spoken_calls), 1)
+                self.assertNotIn("http", spoken_calls[0].lower())
+                self.assertNotIn("3:02:52", spoken_calls[0])
+                self.assertIn("https://youtu.be/1", core.response_area.toPlainText())
+                self.assertNotIn("https://youtu.be/1", core.jarvis_stage.caption_lbl.text())
+
+                self.assertTrue(core._handle_voice_ui_command("show chat"))
+                self.assertIs(core.center_stack.currentWidget(), core.response_area)
+                self.assertTrue(core._voice_session_active)
+                self.assertTrue(core._handle_voice_ui_command("end voice"))
+                self.assertFalse(core._voice_session_active)
+        finally:
+            win.close()
+
+    def test_voice_assisted_all_commands(self):
+        from PySide6.QtWidgets import QApplication
+        from core.voice_commands import match_voice_app_command
+        from gui.main_window import ZenithWindow
+        from tools.video_search import clean_video_query, parse_video_selection
+
+        # 1. Unified voice command parser covers all 6 tabs, Hinglish, media, & app controls
+        self.assertEqual(match_voice_app_command("open tasks").payload, "TASKS")
+        self.assertEqual(match_voice_app_command("go to routines").payload, "ROUTINES")
+        self.assertEqual(match_voice_app_command("memory kholo").payload, "MEMORY")
+        self.assertEqual(match_voice_app_command("open files tab").payload, "FILES")
+        self.assertEqual(match_voice_app_command("open settings").payload, "BRAIN")
+        self.assertEqual(match_voice_app_command("back to core").payload, "CORE")
+        self.assertEqual(match_voice_app_command("open core").payload, "CORE")
+        self.assertEqual(match_voice_app_command("clear chat").action, "clear_chat")
+        self.assertEqual(match_voice_app_command("close video").action, "close_video")
+        self.assertEqual(match_voice_app_command("switch visualizer").action, "cycle_visualizer")
+        self.assertEqual(match_voice_app_command("clear completed tasks").action, "clear_completed_tasks")
+        self.assertEqual(match_voice_app_command("enable voice reply").action, "enable_tts")
+        self.assertEqual(match_voice_app_command("voice commands").action, "voice_help")
+        self.assertIsNone(match_voice_app_command("what can you remember about me"))
+
+        # 2. Hinglish & natural voice media routing + ordinal selection
+        router = RequestRouter()
+        self.assertEqual(router.classify("langgraph ka video dikhao"), "video_search")
+        self.assertEqual(clean_video_query("langgraph ka video dikhao"), "langgraph")
+        self.assertEqual(router.classify("pehle wala play karo"), "play_video")
+        self.assertEqual(parse_video_selection("pehle wala play karo"), 1)
+        self.assertEqual(parse_video_selection("doosra video chalao"), 2)
+
+        # 3. ZenithWindow handles cross-tab navigation, TTS toggle, visualizer cycle, & Commands button
+        app = QApplication.instance() or QApplication(sys.argv)
+        self.assertIsNotNone(app)
+        win = ZenithWindow(memory=self.memory)
+        try:
+            core = win.core_page
+            core.send_command_text("open tasks")
+            self.assertEqual(win.stack.currentIndex(), 1)
+            core.send_command_text("open files")
+            self.assertEqual(win.stack.currentIndex(), 4)
+            core.send_command_text("open core")
+            self.assertEqual(win.stack.currentIndex(), 0)
+
+            core.send_command_text("enable voice reply")
+            self.assertEqual(self.memory.get_setting("tts_enabled"), "1")
+            core.send_command_text("disable voice reply")
+            self.assertEqual(self.memory.get_setting("tts_enabled"), "0")
+
+            mode_before = core.waveform.mode
+            core.send_command_text("switch visualizer")
+            self.assertNotEqual(core.waveform.mode, mode_before)
+
+            core.jarvis_stage.commands_btn.click()
+            self.assertIn("Voice-Assisted Command Directory", core.response_area.toPlainText())
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
