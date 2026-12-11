@@ -42,6 +42,10 @@ from core.router import is_private_request
 from core.speech_formatter import format_spoken_response
 from core.voice import VoiceEngine
 from core.voice_commands import VOICE_COMMANDS_HELP_MD, match_voice_app_command
+from core.screen_vision import wants_screen
+from gui.assistant_extras import Extras
+from gui.hud import paint_reactor
+from gui.media_viewer import InlineImageViewer, make_clickable
 from gui.styles import ThemePalette, get_theme_palette
 from memory_extractor import extract_memories, should_extract_memories
 from memory_system.manager import MemoryManager
@@ -162,7 +166,8 @@ class InlineVideoPlayer(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("infoCard")
-        self.setFixedHeight(260)
+        self.setMinimumHeight(190)
+        self.on_toggle = None  # called with True while a video is open
         self.setVisible(False)
         self._current_url = ""
         self._web_view = None
@@ -214,9 +219,21 @@ class InlineVideoPlayer(QFrame):
         settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
         view.loadFinished.connect(self._on_page_loaded)
+        view.urlChanged.connect(self._keep_on_video)
         self.player_host.addWidget(view, 1)
         self._web_view = view
         return view
+
+    def _keep_on_video(self, url: QUrl):
+        """If YouTube drifts to its home page or another video, go back."""
+        host = url.host().lower()
+        if not self._current_url or not host.endswith("youtube.com") or host.startswith("consent."):
+            return
+        wanted = parse_qs(urlparse(self._target).query).get("v")
+        got = parse_qs(urlparse(url.toString()).query).get("v")
+        if wanted and got != wanted and self._returns < 3:
+            self._returns += 1
+            QTimer.singleShot(0, lambda: self._current_url and self._web_view.setUrl(QUrl(self._target)))
 
     def _inject_youtube_player_css(self):
         if self._web_view is None or not self.isVisible():
@@ -236,6 +253,8 @@ class InlineVideoPlayer(QFrame):
     def play(self, url: str, title: str = "Video", embed_url: str = ""):
         self._current_url = url or embed_url
         clean_title = " ".join((title or "Video").split())[:72]
+        if self.on_toggle:
+            self.on_toggle(True)
         self.title_lbl.setText(f"▶ NOW PLAYING: {clean_title}")
         target = build_video_embed_url(url, embed_url)
         if not target:
@@ -248,6 +267,7 @@ class InlineVideoPlayer(QFrame):
             view = self._ensure_web_view()
             self.fallback_lbl.setVisible(False)
             view.setVisible(True)
+            self._target, self._returns = target, 0
             view.setUrl(QUrl(target))
         except Exception as exc:
             self.fallback_lbl.setText(f"Inline player unavailable ({exc}). Click 'Open in Browser'.")
@@ -266,6 +286,8 @@ class InlineVideoPlayer(QFrame):
                 pass
         self._current_url = ""
         self.setVisible(False)
+        if self.on_toggle:
+            self.on_toggle(False)
 
 
 class ChatWorker(QThread):
@@ -402,7 +424,7 @@ class ListeningIndicator(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFixedSize(118, 118)
+        self.setFixedSize(150, 150)
         self._palette: ThemePalette = get_theme_palette()
         self._state = "ONLINE"
         self._level = 0.0
@@ -466,125 +488,12 @@ class ListeningIndicator(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        cx = self.width() / 2
-        cy = self.height() / 2
-        bass = sum(self._bands[:5]) / 5.0 if self._bands else 0.0
-        energy = max(self._level, bass, self._ignition * 0.65)
-        pulse = math.sin(self._phase) * 1.4 + (energy * 7.5)
-
         p = self._palette
-        if self._state == "LISTENING":
-            accent = QColor(p.listening)
-        elif self._state == "THINKING":
-            accent = QColor(p.thinking)
-        else:
-            accent = QColor(p.accent)
-
-        bright_col = QColor(p.accent_bright)
-        accent_soft = QColor(accent.red(), accent.green(), accent.blue(), 110)
-
-        glow_r = min(58.0, 52.0 + pulse * 0.7)
-        glow = QRadialGradient(QPointF(cx, cy), glow_r)
-        glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), int(78 + energy * 95)))
-        glow.setColorAt(0.6, QColor(accent.red(), accent.green(), accent.blue(), 24))
-        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(glow))
-        painter.drawEllipse(QRectF(cx - glow_r, cy - glow_r, glow_r * 2, glow_r * 2))
-
-        # Expanding holographic shockwave ring during ignition lock-on
-        if self._ignition > 0.0:
-            prog = 1.0 - self._ignition
-            shock_r = 18.0 + prog * 39.0
-            shock_alpha = int(max(0.0, self._ignition) * 230)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(bright_col.red(), bright_col.green(), bright_col.blue(), shock_alpha), 2.4))
-            painter.drawEllipse(QRectF(cx - shock_r, cy - shock_r, shock_r * 2, shock_r * 2))
-            if prog > 0.18:
-                ring2_r = 16.0 + (prog - 0.18) * 38.0
-                painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), int(shock_alpha * 0.6)), 1.6))
-                painter.drawEllipse(QRectF(cx - ring2_r, cy - ring2_r, ring2_r * 2, ring2_r * 2))
-
-        # Radial FFT spectrum corona + sequential startup calibration sweep
-        spoke_count = len(self._bands) or 28
-        base_r = 45.5
-        sweep_idx = ((1.0 - self._ignition) * spoke_count) if self._ignition > 0.0 else -10.0
-        for i in range(spoke_count):
-            ang = math.radians(i * (360.0 / spoke_count) + self._angle_cw * 0.25)
-            band_val = self._bands[i] if i < len(self._bands) else 0.0
-            idle_nudge = 0.06 + 0.05 * abs(math.sin(self._phase + i * 0.45)) if not self._audio_active else 0.0
-            sweep_boost = 0.0
-            if self._ignition > 0.0:
-                delta = min(abs(i - sweep_idx), spoke_count - abs(i - sweep_idx))
-                if delta < 3.8:
-                    sweep_boost = (1.0 - delta / 3.8) * 0.92 * self._ignition
-            amp = min(1.0, max(band_val, idle_nudge, sweep_boost))
-            inner = base_r - 1.5
-            outer = min(57.5, base_r + 2.0 + amp * 10.5)
-            alpha = int(60 + amp * 195) if (self._audio_active or sweep_boost > 0.05 or i % 2 == 0) else 38
-            col = bright_col if sweep_boost > 0.45 else QColor(accent.red(), accent.green(), accent.blue(), min(255, alpha))
-            painter.setPen(QPen(col, 1.6 if (self._audio_active or sweep_boost > 0.1) else 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(
-                QPointF(cx + math.cos(ang) * inner, cy + math.sin(ang) * inner),
-                QPointF(cx + math.cos(ang) * outer, cy + math.sin(ang) * outer),
-            )
-
-        r_outer = 42.0 + pulse * 0.22
-        rect_outer = QRectF(cx - r_outer, cy - r_outer, r_outer * 2, r_outer * 2)
-        painter.setPen(QPen(accent_soft, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        for offset in (0, 120, 240):
-            painter.drawArc(rect_outer, int((self._angle_cw + offset) * 16), 72 * 16)
-
-        r_mid = 34.5 + pulse * 0.18
-        rect_mid = QRectF(cx - r_mid, cy - r_mid, r_mid * 2, r_mid * 2)
-        painter.setPen(QPen(accent, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        for offset in (25, 205):
-            painter.drawArc(rect_mid, int((self._angle_ccw + offset) * 16), 110 * 16)
-
-        orb_rad = math.radians(-self._angle_cw)
-        ox = cx + math.cos(orb_rad) * r_outer
-        oy = cy + math.sin(orb_rad) * r_outer
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(bright_col))
-        painter.drawEllipse(QRectF(ox - 2.5, oy - 2.5, 5.0, 5.0))
-
-        # Circular live voice-wave contour inside core perimeter
-        r_core = 24.0 + pulse * 0.14
-        if self._audio_active and self._waveform:
-            wave_path = QPainterPath()
-            n_pts = len(self._waveform)
-            for idx, sample in enumerate(self._waveform):
-                theta = (idx / float(n_pts)) * 2.0 * math.pi
-                wr = r_core + 2.5 + float(sample) * 5.2
-                px = cx + math.cos(theta) * wr
-                py = cy + math.sin(theta) * wr
-                if idx == 0:
-                    wave_path.moveTo(px, py)
-                else:
-                    wave_path.lineTo(px, py)
-            wave_path.closeSubpath()
-            painter.setPen(QPen(bright_col, 1.3))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(wave_path)
-
-        core_fill = QColor(p.listening_core_fill) if self._state == "LISTENING" else QColor(p.core_fill)
-        painter.setPen(QPen(accent, 1.8))
-        painter.setBrush(QBrush(core_fill))
-        painter.drawEllipse(QRectF(cx - r_core, cy - r_core, r_core * 2, r_core * 2))
-
-        painter.setPen(QColor(p.text_primary))
-        font = painter.font()
-        font.setPixelSize(8)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.drawText(
-            QRectF(cx - 24, cy - 7, 48, 14),
-            Qt.AlignmentFlag.AlignCenter,
-            self._state,
-        )
+        color = {"LISTENING": p.listening, "THINKING": p.thinking}.get(self._state, p.accent)
+        energy = max(self._level, self._ignition * 0.65)
+        paint_reactor(painter, self.width() / 2, self.height() / 2, self.width() * 0.40,
+                      QColor(color), energy, self._angle_cw, self._bands)
         painter.end()
-
 
 class WaveformWidget(QWidget):
     """Real-time 3-mode JARVIS audio visualizer with holographic startup scanner sweep."""
@@ -811,7 +720,7 @@ class JarvisHologramStage(QFrame):
         super().__init__()
         self.setObjectName("hudHeaderCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(270)
+        self.setMinimumHeight(150)
 
         self._state = "ONLINE"
         self._palette: ThemePalette = get_theme_palette()
@@ -933,184 +842,15 @@ class JarvisHologramStage(QFrame):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        w = float(self.width())
-        h = float(self.height())
-        # Leave space at bottom for ribbon + caption controls
-        cx = w * 0.5
-        cy = max(110.0, (h - 68.0) * 0.48)
-        scale_r = max(72.0, min(w * 0.22, (h - 90.0) * 0.42))
-
+        w, h = float(self.width()), float(self.height())
         accent, bright = self._accent_colors()
-        bass = sum(self._bands[:5]) / 5.0 if self._bands else 0.0
-        energy = max(self._level, bass, self._ignition * 0.7)
-        prog = 1.0 - self._ignition
-
-        # Deep radial hologram glow
-        aura_r = scale_r * (1.55 + energy * 0.28)
-        aura = QRadialGradient(QPointF(cx, cy), aura_r)
-        aura.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), int(72 + energy * 95)))
-        aura.setColorAt(0.45, QColor(accent.red(), accent.green(), accent.blue(), int(26 + energy * 40)))
-        aura.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(aura))
-        painter.drawEllipse(QRectF(cx - aura_r, cy - aura_r, aura_r * 2.0, aura_r * 2.0))
-
-        # Ignition dual shockwave + corner HUD target lock brackets
-        if self._ignition > 0.0:
-            s_r = scale_r * (0.25 + prog * 1.45)
-            alpha_s = int(max(0.0, self._ignition) * 235)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(224, 242, 254, alpha_s), 2.8))
-            painter.drawEllipse(QRectF(cx - s_r, cy - s_r, s_r * 2.0, s_r * 2.0))
-            if prog > 0.18:
-                s2_r = scale_r * (0.15 + (prog - 0.18) * 1.35)
-                painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), int(alpha_s * 0.7)), 1.8))
-                painter.drawEllipse(QRectF(cx - s2_r, cy - s2_r, s2_r * 2.0, s2_r * 2.0))
-
-            # Converging target-lock brackets
-            pad = 26.0 + (self._ignition * 46.0)
-            blen = 18.0
-            painter.setPen(QPen(QColor(bright.red(), bright.green(), bright.blue(), alpha_s), 2.0))
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                bx = cx + sx * (scale_r * 1.35 + pad)
-                by = cy + sy * (scale_r * 1.05 + pad * 0.6)
-                painter.drawLine(QPointF(bx, by), QPointF(bx - sx * blen, by))
-                painter.drawLine(QPointF(bx, by), QPointF(bx, by - sy * blen))
-
-        # Subtle HUD radar crosshair lines
-        cross_col = QColor(accent.red(), accent.green(), accent.blue(), 26)
-        painter.setPen(QPen(cross_col, 1.0, Qt.PenStyle.DashLine))
-        painter.drawLine(QPointF(cx - scale_r * 1.5, cy), QPointF(cx + scale_r * 1.5, cy))
-        painter.drawLine(QPointF(cx, cy - scale_r * 1.15), QPointF(cx, cy + scale_r * 1.15))
-
-        # 56-spoke radial FFT energy corona
-        spoke_count = 56
-        ring_r = scale_r * 0.92
-        sweep_idx = prog * spoke_count if self._ignition > 0.0 else -10.0
-        for i in range(spoke_count):
-            ang = math.radians(i * (360.0 / spoke_count) + self._spin[0] * 0.2)
-            band_idx = (i * len(self._bands)) // spoke_count if self._bands else 0
-            band_val = self._bands[band_idx] if band_idx < len(self._bands) else 0.0
-            idle_w = 0.07 + 0.06 * abs(math.sin(self._phase + i * 0.35)) if not self._audio_active else 0.0
-            sw_boost = 0.0
-            if self._ignition > 0.0:
-                d = min(abs(i - sweep_idx), spoke_count - abs(i - sweep_idx))
-                if d < 5.0:
-                    sw_boost = (1.0 - d / 5.0) * 0.95 * self._ignition
-            amp = min(1.0, max(band_val, idle_w, sw_boost))
-            inner = ring_r - 2.0
-            outer = ring_r + 4.0 + amp * (scale_r * 0.44)
-            col = QColor("#E0F2FE") if sw_boost > 0.4 else QColor(accent.red(), accent.green(), accent.blue(), int(70 + amp * 185))
-            painter.setPen(QPen(col, 2.0 if (self._audio_active or sw_boost > 0.1) else 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawLine(
-                QPointF(cx + math.cos(ang) * inner, cy + math.sin(ang) * inner),
-                QPointF(cx + math.cos(ang) * outer, cy + math.sin(ang) * outer),
-            )
-
-        # 3D-tilted spinning gyroscopic holographic orbital rings
-        ring_specs = (
-            (scale_r * 1.06, 0.46, self._spin[2], 1.5, 95),
-            (scale_r * 1.02, 0.38, -self._spin[3] + 55.0, 1.3, 85),
-        )
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for rx, y_tilt, rot_deg, pen_w, alpha_r in ring_specs:
-            painter.save()
-            painter.translate(cx, cy)
-            painter.rotate(rot_deg)
-            painter.scale(1.0, y_tilt)
-            painter.setPen(QPen(QColor(bright.red(), bright.green(), bright.blue(), alpha_r), pen_w))
-            painter.drawEllipse(QRectF(-rx, -rx, rx * 2.0, rx * 2.0))
-            painter.restore()
-
-        # Segmented planar J.A.R.V.I.S. outer + mid orbital arcs with glowing satellites
-        r1 = scale_r * 0.86 + energy * 4.0
-        painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 170), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        rect1 = QRectF(cx - r1, cy - r1, r1 * 2.0, r1 * 2.0)
-        for off in (0, 120, 240):
-            painter.drawArc(rect1, int((self._spin[0] + off) * 16), 78 * 16)
-
-        r2 = scale_r * 0.68 + energy * 3.0
-        painter.setPen(QPen(bright, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        rect2 = QRectF(cx - r2, cy - r2, r2 * 2.0, r2 * 2.0)
-        for off in (30, 210):
-            painter.drawArc(rect2, int((self._spin[1] + off) * 16), 115 * 16)
-
-        # Orbiting node spheres on outer arc
-        for node_deg in (self._spin[0], self._spin[0] + 180.0):
-            rad = math.radians(-node_deg)
-            nx = cx + math.cos(rad) * r1
-            ny = cy + math.sin(rad) * r1
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(QColor("#E0F2FE")))
-            painter.drawEllipse(QRectF(nx - 3.2, ny - 3.2, 6.4, 6.4))
-
-        # Inner neural plasma wave contour & core label
-        core_r = scale_r * 0.44 + energy * 5.0
-        if self._waveform:
-            path = QPainterPath()
-            n_pts = len(self._waveform)
-            for idx, smp in enumerate(self._waveform):
-                th = (idx / float(n_pts)) * 2.0 * math.pi
-                amp_s = float(smp) if self._audio_active else 0.08 * math.sin(self._phase * 1.5 + idx * 0.4)
-                wr = core_r + 4.0 + amp_s * (scale_r * 0.16)
-                px = cx + math.cos(th) * wr
-                py = cy + math.sin(th) * wr
-                if idx == 0:
-                    path.moveTo(px, py)
-                else:
-                    path.lineTo(px, py)
-            path.closeSubpath()
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(bright.red(), bright.green(), bright.blue(), 190), 1.8))
-            painter.drawPath(path)
-
-        painter.setPen(QPen(accent, 2.0))
-        p = self._palette
-        core_bg = QColor(p.listening_core_fill) if self._state == "LISTENING" else QColor(p.core_fill)
-        painter.setBrush(QBrush(core_bg))
-        painter.drawEllipse(QRectF(cx - core_r, cy - core_r, core_r * 2.0, core_r * 2.0))
-
-        painter.setPen(QColor(p.text_primary))
-        f = painter.font()
-        f.setPixelSize(max(11, int(core_r * 0.28)))
-        f.setBold(True)
-        painter.setFont(f)
-        painter.drawText(QRectF(cx - core_r, cy - 12.0, core_r * 2.0, 24.0), Qt.AlignmentFlag.AlignCenter, self._state)
-
-        # Wide bottom flowing dual-ribbon oscilloscope across stage
-        rib_y = h - 76.0
-        rib_w = max(120.0, w - 48.0)
-        if len(self._waveform) >= 2 and rib_y > cy + core_r * 0.6:
-            wpath = QPainterPath()
-            nw = len(self._waveform)
-            for idx, sample in enumerate(self._waveform):
-                px = 24.0 + (idx / float(nw - 1)) * rib_w
-                val = float(sample) if self._audio_active else (0.14 + self._ignition * 0.5) * math.sin(self._phase * 1.4 + idx * 0.3)
-                py = rib_y - val * 20.0
-                if idx == 0:
-                    wpath.moveTo(px, py)
-                else:
-                    px0 = 24.0 + ((idx - 1) / float(nw - 1)) * rib_w
-                    v0 = float(self._waveform[idx - 1]) if self._audio_active else (0.14 + self._ignition * 0.5) * math.sin(self._phase * 1.4 + (idx - 1) * 0.3)
-                    py0 = rib_y - v0 * 20.0
-                    wpath.quadTo(px0, py0, (px0 + px) * 0.5, (py0 + py) * 0.5)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 85), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawPath(wpath)
-            painter.setPen(QPen(bright, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawPath(wpath)
-
-        # Stage status header text at top of hologram deck
-        f_top = painter.font()
-        f_top.setPixelSize(11)
-        f_top.setBold(True)
-        painter.setFont(f_top)
+        energy = max(self._level, sum(self._bands[:5]) / 5.0, self._ignition * 0.7)
+        radius = max(70.0, min(w * 0.30, (h - 110.0) * 0.40))
+        paint_reactor(painter, w / 2, max(110.0, (h - 40.0) * 0.48), radius,
+                      accent, energy, self._spin[0], self._bands)
         painter.setPen(bright)
-        top_txt = "VOICE LINK IGNITION..." if self._ignition > 0.2 else self._status_text
-        painter.drawText(QRectF(18.0, 12.0, w - 36.0, 20.0), Qt.AlignmentFlag.AlignCenter, top_txt)
+        painter.drawText(QRectF(18, 12, w - 36, 20), Qt.AlignmentFlag.AlignCenter, self._status_text)
         painter.end()
-
 
 def _shorten(text: str, max_len: int = 46) -> str:
     clean = " ".join((text or "").split())
@@ -1219,16 +959,10 @@ class CorePage(QWidget):
         self.vad_speech_start_signal.connect(self._on_vad_speech_start)
         self.vad_utterance_ready_signal.connect(self._on_vad_utterance_ready)
         self.build_ui()
+        self.extras = Extras(self, self._actions_row)
         self.apply_theme(self._palette.name)
         self._load_recent_chat()
         self.refresh_dashboard()
-
-    def apply_theme(self, theme_name: str | None = None):
-        self._palette = get_theme_palette(theme_name)
-        self.indicator.set_theme(self._palette)
-        self.waveform.set_theme(self._palette)
-        self.jarvis_stage.set_theme(self._palette)
-
         self._clock_timer = QTimer(self)
         self._clock_timer.timeout.connect(self._update_hud_telemetry)
         self._clock_timer.start(10000)
@@ -1238,6 +972,12 @@ class CorePage(QWidget):
         self._audio_timer.start(33)
 
         QTimer.singleShot(80, self.trigger_startup_animation)
+
+    def apply_theme(self, theme_name: str | None = None):
+        self._palette = get_theme_palette(theme_name)
+        self.indicator.set_theme(self._palette)
+        self.waveform.set_theme(self._palette)
+        self.jarvis_stage.set_theme(self._palette)
 
     def _greeting_text(self) -> str:
         hour = datetime.now().hour
@@ -1337,6 +1077,7 @@ class CorePage(QWidget):
         self.clear_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_chat_btn.clicked.connect(self.clear_conversation)
         actions_mini.addWidget(self.clear_chat_btn)
+        self._actions_row = actions_mini
 
         hud_right.addLayout(pills_row)
         hud_right.addLayout(actions_mini)
@@ -1363,7 +1104,21 @@ class CorePage(QWidget):
 
         # Collapsible in-chat video player
         self.video_player = InlineVideoPlayer()
-        centre_layout.addWidget(self.video_player)
+        # hide the header while a video plays, to make room
+        def theatre(playing):
+            hud_card.setVisible(not playing)
+            self.center_stack.setVisible(not playing)  # video gets the chat's space
+
+        self.image_viewer = InlineImageViewer(theatre)
+        centre_layout.addWidget(self.image_viewer, 1)
+
+        def video_toggle(playing):
+            if playing:
+                self.image_viewer.close_media()
+            theatre(playing)
+
+        self.video_player.on_toggle = video_toggle
+        centre_layout.addWidget(self.video_player, 1)
 
         # Inline image artifacts strip
         self.artifacts_scroll = QScrollArea()
@@ -1517,6 +1272,7 @@ class CorePage(QWidget):
             self._append_chat_html(role, msg.get("content", ""))
 
     def _clear_chat_feed_only(self):
+        self.image_viewer.close_media()
         for anim in self._active_movies:
             anim.stop()
         self._active_movies.clear()
@@ -1741,6 +1497,10 @@ class CorePage(QWidget):
         self._append_chat_html("YOU", user_input)
         self.command_input.clear()
 
+        if wants_screen(user_input):
+            self.extras.read_screen(user_input)
+            return
+
         if self._handle_voice_ui_command(user_input):
             return
 
@@ -1801,6 +1561,10 @@ class CorePage(QWidget):
             self._extract_workers.remove(worker)
         worker.deleteLater()
 
+    def show_image(self, path: str, title: str = ""):
+        self.video_player.stop()
+        self.image_viewer.show_media(path, title)
+
     def play_video_in_chat(self, art: dict):
         self.video_player.play(
             url=art.get("url", ""),
@@ -1809,6 +1573,7 @@ class CorePage(QWidget):
         )
 
     def _render_artifacts(self, artifacts: list):
+        self.image_viewer.close_media()
         play_items = [a for a in artifacts if a.get("type") == "video_play" and a.get("url")]
         image_items = [a for a in artifacts if a.get("type") == "image" and a.get("path")]
         video_items = [a for a in artifacts if a.get("type") == "video" and a.get("url")]
@@ -1838,6 +1603,7 @@ class CorePage(QWidget):
                     if anim_lbl.is_valid():
                         anim_lbl.setObjectName("artifactMedia")
                         anim_lbl.setToolTip(art.get("title") or path)
+                        make_clickable(anim_lbl, lambda p=str(path), t=art.get("title", ""): self.show_image(p, t))
                         self._active_movies.append(anim_lbl)
                         self.artifacts_layout.addWidget(anim_lbl)
                         continue
@@ -1855,6 +1621,7 @@ class CorePage(QWidget):
                         )
                     )
                     lbl.setToolTip(art.get("title") or path)
+                    make_clickable(lbl, lambda p=str(path), t=art.get("title", ""): self.show_image(p, t))
                     self.artifacts_layout.addWidget(lbl)
 
             for art in video_items:
@@ -1944,6 +1711,7 @@ class CorePage(QWidget):
             self._set_hud_state("ONLINE", "● NEURAL CORE ONLINE  •  TOOL ENGINE READY", active=False)
 
     def shutdown(self):
+        self.extras.shutdown()
         self._voice_session_active = False
         self._clock_timer.stop()
         self._audio_timer.stop()

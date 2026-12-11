@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List
 
 
@@ -37,6 +37,8 @@ class ThemePalette:
     core_fill: str
     listening_core_fill: str
 
+
+from gui.hud import EXTRA_QSS, HUD_THEME
 
 DEFAULT_THEME = "Arc-Reactor Cyan"
 
@@ -171,6 +173,12 @@ THEMES: Dict[str, ThemePalette] = {
     ),
 }
 
+THEMES["Deep Space HUD"] = replace(
+    THEMES["Arc-Reactor Cyan"], name="Deep Space HUD", bg_app="#03060D", bg_sidebar="#050B16",
+    bg_card="#0A1628", bg_surface="#071120", bg_elevated="#0E2036", bg_input="#050D1A",
+    border="#12324A", border_strong="#1C4560", accent="#22E4FF", accent_bright="#9AF3FF",
+    thinking="#FFB02E", text_primary="#E6F7FF", text_muted="#7F9BB8")
+
 AVAILABLE_THEMES: List[str] = list(THEMES.keys())
 
 
@@ -209,7 +217,7 @@ def get_theme_palette(name: str | None = None) -> ThemePalette:
     return THEMES[resolve_theme_name(name)]
 
 
-def build_zenith_style(theme_name: str | None = None) -> str:
+def _base_style(theme_name: str | None = None) -> str:
     """Build full Qt stylesheet driven by the selected ThemePalette."""
     p = get_theme_palette(theme_name)
     return f"""
@@ -541,6 +549,18 @@ QLabel {{
     background-color: transparent;
 }}
 """
+
+
+
+
+def build_zenith_style(theme_name: str | None = None) -> str:
+    css = _base_style(theme_name)
+    if resolve_theme_name(theme_name) == HUD_THEME:
+        # let the painted grid show through plain containers
+        css = css.replace("QMainWindow, QWidget {\n    background-color: #03060D;",
+                          "QMainWindow, QWidget {\n    background-color: transparent;", 1)
+        css += EXTRA_QSS + "QMainWindow, QMessageBox, QMenu, QAbstractItemView { background-color: #03060D; }"
+    return css
 
 
 ZENITH_STYLE = build_zenith_style(DEFAULT_THEME)

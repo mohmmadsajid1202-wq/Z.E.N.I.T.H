@@ -14,6 +14,7 @@ from groq import Groq
 
 from config import GROQ_API_KEY, WHISPER_MODEL
 from core.audio_visualizer import AudioAnalyzer
+from core.jarvis_voice import synthesize
 
 
 class VoiceEngine:
@@ -411,29 +412,33 @@ class VoiceEngine:
 
                 escaped_text = clean.replace("'", "''")
                 escaped_wav = wav_path.replace("'", "''")
-                ps_script = (
-                    "Add-Type -AssemblyName System.Speech; "
-                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                    f"$s.SetOutputToWaveFile('{escaped_wav}'); "
-                    f"$s.Speak('{escaped_text}'); "
-                    "$s.Dispose()"
-                )
-                proc = subprocess.Popen(
-                    ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                )
-                self._tts_process = proc
+                if not synthesize(clean, wav_path):
+                    ps_script = (
+                        "Add-Type -AssemblyName System.Speech; "
+                        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                        f"$s.SetOutputToWaveFile('{escaped_wav}'); "
+                        f"$s.Speak('{escaped_text}'); "
+                        "$s.Dispose()"
+                    )
+                    proc = subprocess.Popen(
+                        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                    )
+                    self._tts_process = proc
 
-                while proc.poll() is None:
+                    while proc.poll() is None:
+                        if stop_event.is_set():
+                            try:
+                                proc.terminate()
+                            except Exception:
+                                pass
+                            return
+                        stop_event.wait(0.03)
+
                     if stop_event.is_set():
-                        try:
-                            proc.terminate()
-                        except Exception:
-                            pass
                         return
-                    stop_event.wait(0.03)
 
                 if stop_event.is_set():
                     return

@@ -1,3 +1,4 @@
+import faulthandler
 import sys
 
 from PySide6.QtCore import Qt, QTimer
@@ -16,13 +17,14 @@ from PySide6.QtWidgets import (
 )
 
 from config import APP_NAME
+from gui import hud
 from gui.pages.brain import BrainPage
 from gui.pages.core import CorePage
 from gui.pages.files import FilesPage
 from gui.pages.memory import MemoryPage
 from gui.pages.routines import RoutinesPage
 from gui.pages.tasks import TasksPage
-from gui.styles import AVAILABLE_THEMES, DEFAULT_THEME, build_zenith_style, resolve_theme_name
+from gui.styles import AVAILABLE_THEMES, DEFAULT_THEME, build_zenith_style, get_theme_palette, resolve_theme_name
 from memory_system.manager import MemoryManager
 
 
@@ -36,7 +38,7 @@ class ZenithWindow(QMainWindow):
         self.resize(1360, 840)
         self.setMinimumSize(880, 580)
 
-        root_widget = QWidget()
+        root_widget = hud.HudBackground()
         root_layout = QHBoxLayout(root_widget)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
@@ -112,6 +114,16 @@ class ZenithWindow(QMainWindow):
         self.reminder_timer.timeout.connect(self.check_due_reminders)
         self.reminder_timer.start(5000)
 
+        self._panel_skin = hud.PanelSkin(self)
+        # per-widget filters only: an app-wide Python filter can crash Qt silently
+        for frame in self.findChildren(QFrame):
+            if type(frame) is QFrame and frame.objectName() in hud.PANELS:
+                frame.installEventFilter(self._panel_skin)
+
+        # switch to the new look once; later theme choices are respected
+        if self.memory.get_setting("hud_applied", "0") != "1":
+            self.memory.set_setting("ui_theme", hud.HUD_THEME)
+            self.memory.set_setting("hud_applied", "1")
         saved_theme = self.memory.get_setting("ui_theme", DEFAULT_THEME)
         self.apply_theme(saved_theme, persist=False)
 
@@ -119,6 +131,7 @@ class ZenithWindow(QMainWindow):
         resolved = resolve_theme_name(theme_name)
         if persist:
             self.memory.set_setting("ui_theme", resolved)
+        hud.set_theme(resolved, get_theme_palette(resolved).accent)
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(build_zenith_style(resolved))
@@ -210,6 +223,7 @@ class ZenithWindow(QMainWindow):
 
 
 def main():
+    faulthandler.enable()  # print a traceback if Qt crashes natively
     app = QApplication(sys.argv)
     app.setStyleSheet(build_zenith_style(DEFAULT_THEME))
 
